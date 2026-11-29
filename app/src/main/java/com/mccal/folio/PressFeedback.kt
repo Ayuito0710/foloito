@@ -19,7 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
  * shadow (all graphics-layer values read when drawing, so nothing recomposes per frame), and no scale at all under Reduce Motion, only a dim.
  */
 internal object PressFeedback {
-    const val DIP = .9f
+    const val DIP = .88f
     const val DIP_ALPHA = .9f
     const val LIFT = 1.06f
     const val LIFT_SHADOW_DP = 12f
@@ -64,8 +64,10 @@ internal val LocalOpenMenuId = compositionLocalOf<String?> { null }
 internal fun Modifier.pressFeedback(pressed: Boolean, lifted: Boolean = false, cornerDp: Float = 0f, dimOnly: Boolean = false, kind: PressFeedback.Kind = PressFeedback.Kind.APP): Modifier {
     val reduce = LocalReduceMotion.current
     val v2 = FolioMotion.v2
+    val active = pressed || lifted
     val spec = FolioMotion.spring<Float>(PressFeedback.springFor(kind, v2))
-    val scale = animateFloatAsState(PressFeedback.scale(pressed, lifted, reduce || dimOnly, kind, v2), spec, label = "icon press scale")
+    val releaseScaleSpec = FolioMotion.spring<Float>(if (!active && v2) FolioMotion.Bounce else PressFeedback.springFor(kind, v2))
+    val scale = animateFloatAsState(PressFeedback.scale(pressed, lifted, reduce || dimOnly, kind, v2), releaseScaleSpec, label = "icon press scale")
     val alpha = animateFloatAsState(PressFeedback.alpha(pressed, lifted, kind, v2), spec, label = "icon press alpha")
     val shadow = animateFloatAsState(PressFeedback.shadowDp(lifted, reduce || dimOnly, v2), spec, label = "icon lift shadow")
     return graphicsLayer {

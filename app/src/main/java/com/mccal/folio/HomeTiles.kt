@@ -117,6 +117,9 @@ internal fun DockAppColumn(
     leftHanded: Boolean = false,
     /** Lay the dock out left to right (the bottom bar) instead of top to bottom (the side rail). */
     horizontal: Boolean = false,
+    dockScrollOffsetPx: (() -> Float)? = null,
+    topPadPx: Float = 0f,
+    externalTracker: com.folioplus.fork.dock.HarborTouchTracker? = null,
 ) {
     val chooseDockLabel = stringResource(R.string.choose_dock_app)
     val usedRecentlyLabel = stringResource(R.string.used_recently)
@@ -143,7 +146,12 @@ internal fun DockAppColumn(
     LaunchedEffect(launchingSlot) { if (launchingSlot >= 0) { delay(PressFeedback.HOLD_MS); launchingSlot = -1 } }
     val slotScales = savedDock.indices.map { index ->
         val pressed by interactions[index].collectIsPressedAsState()
-        animateFloatAsState(PressFeedback.scale(pressed || launchingSlot == index, false, reduceMotion, PressFeedback.Kind.DOCK, FolioMotion.v2), FolioMotion.spring(PressFeedback.springFor(PressFeedback.Kind.DOCK, FolioMotion.v2)), label = "dock press $index")
+        val active = pressed || launchingSlot == index
+        animateFloatAsState(
+            PressFeedback.scale(active, false, reduceMotion, PressFeedback.Kind.DOCK, FolioMotion.v2),
+            FolioMotion.spring(if (!active && FolioMotion.v2) FolioMotion.Bounce else PressFeedback.springFor(PressFeedback.Kind.DOCK, FolioMotion.v2)),
+            label = "dock press $index",
+        )
     }
     val slotAlphas = savedDock.indices.map { index ->
         val pressed by interactions[index].collectIsPressedAsState()
@@ -151,25 +159,32 @@ internal fun DockAppColumn(
     }
     val density = LocalDensity.current
     val rowHeightPx = with(density) { rowHeight.dp.toPx() }
-    // Harbor-style magnification: icons swell under the finger as it slides along the dock (touches pass through).
-    var touchY by remember { mutableStateOf<Float?>(null) }
+    // Harbor-style magnification: icons swell under the finger as it slides along the dock (touches pass through) with zero per-frame recomposition.
+    val tracker = externalTracker ?: remember { com.folioplus.fork.dock.HarborTouchTracker() }
+    val harborEnvelope = remember { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(tracker.active.value, reduceMotion) {
+        val targetEnv = if (tracker.active.value) 1f else 0f
+        if (reduceMotion) harborEnvelope.snapTo(targetEnv)
+        else harborEnvelope.animateTo(targetEnv, FolioMotion.spring(FolioMotion.Control))
+    }
     val haptic = LocalHapticFeedback.current
     fun along(position: Offset) = if (horizontal) position.x else position.y
     Box((if (horizontal) Modifier.fillMaxHeight().width((rowHeight * savedDock.size).dp) else Modifier.fillMaxWidth().height((rowHeight * savedDock.size).dp))
-        .then(if (!magnify) Modifier else Modifier.pointerInput(horizontal, magnifyTick) {
+        .then(if (!magnify || externalTracker != null) Modifier else Modifier.pointerInput(horizontal, magnifyTick) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false, pass = androidx.compose.ui.input.pointer.PointerEventPass.Initial)
-            touchY = along(down.position)
+            tracker.viewportTouchY.floatValue = along(down.position)
+            tracker.active.value = true
             var lastRow = (along(down.position) / rowHeightPx).toInt()
             while (true) {
                 val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
                 val change = event.changes.firstOrNull { it.id == down.id } ?: break
                 if (!change.pressed) break
-                touchY = along(change.position)
+                tracker.viewportTouchY.floatValue = along(change.position)
                 val row = (along(change.position) / rowHeightPx).toInt()
                 if (row != lastRow) { lastRow = row; if (magnifyTick) haptic.perform(FolioHaptic.Scrub) }
             }
-            touchY = null
+            tracker.active.value = false
         }
     })) {
         savedDock.indices.forEach { index ->
@@ -181,14 +196,31 @@ internal fun DockAppColumn(
             Box(Modifier.slot(index)
                 .background(if (highlighted) Color.White.copy(alpha = .3f) else Color.Transparent, RoundedCornerShape(FolioRadius.GROUP.dp)),
                 contentAlignment = Alignment.Center) {
+                val isAppendSlot = drag.active && index == savedDock.lastIndex && savedDock[index] == null
                 when {
                     gap -> Box(Modifier.size(iconSize.dp).testTag("drag-gap-dock-$index")
                         .background(Glass.copy(alpha = .16f), RoundedCornerShape(FolioRadius.CARD.dp))
                         .border(2.dp, Color.White.copy(alpha = .55f), RoundedCornerShape(FolioRadius.CARD.dp)))
+                    isAppendSlot -> Box(Modifier.size(iconSize.dp).testTag("drag-append-dock-$index")
+                        .clip(RoundedCornerShape(FolioRadius.CARD.dp))
+                        .background(FolioGlass.raised)
+                        .border(1.dp, if (highlighted) Color.White else FolioGlass.specularTop.copy(alpha = 0.45f), RoundedCornerShape(FolioRadius.CARD.dp)),
+                        contentAlignment = Alignment.Center) {
+                        Icon(Icons.Rounded.Add, null, tint = Color.White, modifier = Modifier.size(22.dp))
+                    }
                     previewId == null -> Icon(Icons.Rounded.Add, null, tint = Color.White, modifier = Modifier.size(24.dp))
                 }
             }
-            val dockClick = { if (savedApp != null) { if (!edit.active) { if (FolioMotion.v2) launchingSlot = index; onLaunch(savedApp, launchBounds[index]) } } else onChoose(index) }
+            val holdGuard = LocalHoldGesture.current
+            val openMenuId = LocalOpenMenuId.current
+            val dockClick = {
+                if (savedApp != null) {
+                    if (!edit.active && openMenuId == null && holdGuard?.isSuppressingTap(savedApp.id, android.os.SystemClock.uptimeMillis()) != true) {
+                        if (FolioMotion.v2) launchingSlot = index
+                        onLaunch(savedApp, launchBounds[index])
+                    }
+                } else onChoose(index)
+            }
             val indication = LocalIndication.current
             // A dock icon opens the app panel like a Home icon: a flick up, or the TalkBack action.
             val openPanel = LocalAppPanel.current
@@ -215,11 +247,12 @@ internal fun DockAppColumn(
             key(id) {
                 val animatedOffset by animateIntOffsetAsState(
                     if (horizontal) IntOffset((renderIndex * rowHeightPx).roundToInt(), 0) else IntOffset(0, (renderIndex * rowHeightPx).roundToInt()),
-                    animationSpec = if (drag.active) FolioMotion.spring(FolioMotion.Snap, IntOffset(1, 1))
+                    animationSpec = if (drag.active) FolioMotion.spring(FolioMotion.CellReflow, IntOffset(1, 1))
                         else androidx.compose.animation.core.snap(), label = "dock insertion $id") // english-only
                 val visible = previewIndex >= 0 && renderIndex != hiddenIndex
+                val openMenuForApp = LocalOpenMenuId.current == id
                 val opacity by animateFloatAsState(
-                    if (!visible) 0f else if (dimDragged && id == draggedId) .28f else 1f,
+                    if (!visible || openMenuForApp) 0f else if (dimDragged && id == draggedId) .28f else 1f,
                     label = "dock insertion visibility $id", // english-only
                 )
                 Box(Modifier.offset { animatedOffset }.then(if (horizontal) Modifier.fillMaxHeight().width(rowHeight.dp) else Modifier.fillMaxWidth().height(rowHeight.dp)).graphicsLayer { alpha = opacity * drag.landing.cellAlpha(id) }
@@ -228,12 +261,27 @@ internal fun DockAppColumn(
                         .onGloballyPositioned { if (savedIndex >= 0) { launchBounds[savedIndex].set(it.boundsInWindow().toAndroidBounds()); IconBounds.update(id, launchBounds[savedIndex]) } }
                         .jiggle(id).foldMotionIcon()) {
                         val removedIcons = LocalRemovedIcons.current
-                        val magnification by animateFloatAsState(touchY?.let { y ->
-                            val center = (renderIndex + .5f) * rowHeightPx
-                            1f + magnifyAmount * (1f - kotlin.math.abs(center - y) / (rowHeightPx * 1.5f)).coerceAtLeast(0f)
-                        } ?: 1f, FolioMotion.spring(FolioMotion.Control), label = "dock magnify $id") // english-only
+                        val holdController = LocalHoldGesture.current
                         AppIcon(app, null, Modifier.fillMaxSize().graphicsLayer {
-                            val s = slotScales[renderIndex].value * magnification; scaleX = s; scaleY = s; alpha = slotAlphas[renderIndex].value * (if (app.available) 1f else UNAVAILABLE_APP_ALPHA)
+                            val env = harborEnvelope.value
+                            val mag = if (magnify && env > 0.001f) {
+                                val rawScale = com.folioplus.fork.dock.SideBarScrollMath.computeScrollCompensatedMagnifyScale(
+                                    renderIndex = renderIndex,
+                                    viewportTouchY = tracker.viewportTouchY.floatValue,
+                                    scrollOffsetPx = dockScrollOffsetPx?.invoke() ?: 0f,
+                                    topPadPx = topPadPx,
+                                    rowHeightPx = rowHeightPx,
+                                    magnifyAmount = magnifyAmount,
+                                )
+                                1f + (rawScale - 1f) * env
+                            } else 1f
+                            val pressScale = slotScales.getOrNull(renderIndex)?.value ?: 1f
+                            val holdScale = holdController?.scaleFor(app.id) ?: 1f
+                            val pressAlpha = slotAlphas.getOrNull(renderIndex)?.value ?: 1f
+                            val s = pressScale * holdScale * mag
+                            scaleX = s
+                            scaleY = s
+                            alpha = pressAlpha * (if (app.available) 1f else UNAVAILABLE_APP_ALPHA)
                             // Grow toward the screen, away from the edge the dock sits on.
                             transformOrigin = if (horizontal) androidx.compose.ui.graphics.TransformOrigin(.5f, 1f)
                                 else androidx.compose.ui.graphics.TransformOrigin(if (leftHanded) 0f else 1f, .5f)
@@ -261,6 +309,7 @@ internal fun <T> List<T>.slicePage(range: IntRange): List<T> =
 internal fun FolderTile(folder: FolderEntry, apps: Map<String, AppEntry>, size: Float, labels: Boolean,
     drag: HomeDragState, page: Int, modifier: Modifier = Modifier,
     onLaunchApp: ((AppEntry) -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
     /** The minus in the corner while icons wiggle; null outside edit mode. */
     onRemove: (() -> Unit)? = null,
     onClick: () -> Unit) {
@@ -299,7 +348,14 @@ internal fun FolderTile(folder: FolderEntry, apps: Map<String, AppEntry>, size: 
         }
     } else Modifier
 
-    Column(modifier.then(swipeModifier).clickable(interactionSource = interaction, indication = null, onClick = { if (FolioMotion.v2) opening = true; onClick() }).dropRegion(drag, DropTarget.Folder(folder.id), page = page, folderId = folder.id)
+    Column(modifier.then(swipeModifier)
+        .combinedClickable(
+            interactionSource = interaction,
+            indication = null,
+            onClick = { if (FolioMotion.v2) opening = true; onClick() },
+            onLongClick = onLongClick,
+        )
+        .dropRegion(drag, DropTarget.Folder(folder.id), page = page, folderId = folder.id)
         .semantics(mergeDescendants = true) {
         contentDescription = folderLabel
     }, horizontalAlignment = Alignment.CenterHorizontally) {
@@ -313,7 +369,7 @@ internal fun FolderTile(folder: FolderEntry, apps: Map<String, AppEntry>, size: 
         Box(Modifier.size(size.dp).graphicsLayer { scaleX = lift; scaleY = lift
                 if (FolioMotion.v2) alpha = FolderOpening.tileAlpha(folder.id, FolderOpening.id, FolderOpening.progress) }
             .onGloballyPositioned { bounds.set(it.boundsInWindow().toAndroidBounds()); IconBounds.update(folder.id, bounds) }
-            .jiggle(folder.id).foldMotionIcon().pressFeedback(pressed || opening, lifted, size * .24f, kind = PressFeedback.Kind.FOLDER)) {
+            .jiggle(folder.id).foldMotionIcon().liquidGlassSquish(interaction).pressFeedback(pressed || opening, lifted, size * .24f, kind = PressFeedback.Kind.FOLDER)) {
             // Like iOS: a folder's badge is the total of its apps' badges (each app counted once).
             val look = LocalIconLook.current
             val counts = LocalBadgeCounts.current
@@ -322,16 +378,37 @@ internal fun FolderTile(folder: FolderEntry, apps: Map<String, AppEntry>, size: 
             val total = if (look.badges == BadgeStyle.OFF) 0 else keys.sumOf { counts[it] ?: 0 }
             // One app with a count Folio cannot trust makes the folder's total just as unsure.
             val folderBadge = badgeShape(look.badges, keys.any { it in dots && (counts[it] ?: 0) > 0 })
-            Box(Modifier.fillMaxSize().clip(RoundedCornerShape((size * .24f).dp))
-                .background(tint?.copy(alpha = .78f) ?: Glass.copy(alpha = .72f)).border(1.dp, Color.White.copy(alpha = .55f), RoundedCornerShape((size * .24f).dp))
-                .testTag("folder-drop-${folder.id}")) {
-            folder.appIds.take(4).forEachIndexed { index, id ->
-                apps[id]?.let { app ->
-                    AppIcon(app, null, Modifier.align(when (index) {
-                        0 -> Alignment.TopStart; 1 -> Alignment.TopEnd; 2 -> Alignment.BottomStart; else -> Alignment.BottomEnd
-                    }).padding(5.dp).size((size * .38f).dp).clip(RoundedCornerShape(6.dp)))
+            val folderGlass = LocalFolderLook.current.background == FolderBackground.GLASS &&
+                com.folioplus.fork.core.ForkFeatureFlags.SIDEBAR_CONTINUOUS_SCROLL_AND_CAPSULE // [FOLIO+]
+            val folderCorner = (size * .24f).dp
+            if (folderGlass) {
+                com.folioplus.fork.glass.LiquidGlassSurface(
+                    role = com.folioplus.fork.glass.GlassSurfaceRole.HOME_WALLPAPER_GLASS,
+                    surfaceKind = com.folioplus.fork.glass.GlassSurfaceKind.FOLDER_ICON,
+                    cornerRadius = folderCorner,
+                    tintColor = tint,
+                    modifier = Modifier.fillMaxSize().testTag("folder-drop-${folder.id}"),
+                ) {
+                    folder.appIds.take(4).forEachIndexed { index, id ->
+                        apps[id]?.let { app ->
+                            AppIcon(app, null, Modifier.align(when (index) {
+                                0 -> Alignment.TopStart; 1 -> Alignment.TopEnd; 2 -> Alignment.BottomStart; else -> Alignment.BottomEnd
+                            }).padding(5.dp).size((size * .38f).dp).clip(RoundedCornerShape(6.dp)))
+                        }
+                    }
                 }
-            }
+            } else {
+                Box(Modifier.fillMaxSize().clip(RoundedCornerShape(folderCorner))
+                    .background(tint?.copy(alpha = .78f) ?: Glass.copy(alpha = .72f)).border(1.dp, Color.White.copy(alpha = .55f), RoundedCornerShape(folderCorner))
+                    .testTag("folder-drop-${folder.id}")) {
+                folder.appIds.take(4).forEachIndexed { index, id ->
+                    apps[id]?.let { app ->
+                        AppIcon(app, null, Modifier.align(when (index) {
+                            0 -> Alignment.TopStart; 1 -> Alignment.TopEnd; 2 -> Alignment.BottomStart; else -> Alignment.BottomEnd
+                        }).padding(5.dp).size((size * .38f).dp).clip(RoundedCornerShape(6.dp)))
+                    }
+                }
+                }
             }
             val pop = rememberBadgeAppeared(total)
             if (total > 0) IconBadge(total, folderBadge, look.badgeColor.fixed?.let { Color(it) } ?: BadgeRed, look.badgeLook, look.badgeSize.scale, pop = pop)
@@ -377,8 +454,15 @@ internal fun AppTile(app: AppEntry, size: Float, labels: Boolean, modifier: Modi
     // Icon Actions: an icon with saved actions gets swipes, a double tap and TalkBack actions for them; any other runs
     // exactly the code it always did (see rememberIconGestures).
     val stack = if (app.id in LocalStackedApps.current) LocalIconStack.current else null
-    // A tap holds the icon dipped while the app starts (press feedback), whichever path the tap takes.
-    val tap = { if (onRemove == null && FolioMotion.v2) launching = true; onClick(bounds) }
+    val holdGuard = LocalHoldGesture.current
+    val openMenuId = LocalOpenMenuId.current
+    // A tap holds the icon dipped while the app starts (press feedback), and strictly aborts while any hold menu/suppression is active.
+    val tap = {
+        if (openMenuId == null && holdGuard?.isSuppressingTap(app.id, android.os.SystemClock.uptimeMillis()) != true) {
+            if (onRemove == null && FolioMotion.v2) launching = true
+            onClick(bounds)
+        }
+    }
     val gestures = rememberIconGestures(app, interaction, null, openPanel, stack, tap,
         plain = Modifier.iconSwipes(openPanel?.let { { it(app) } }, stack?.let { { it(app) } })
             .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = tap))
@@ -411,11 +495,16 @@ internal fun AppTile(app: AppEntry, size: Float, labels: Boolean, modifier: Modi
                 val grown = 1f + FolderOrRoom.PLATE_GROWTH * (if (still) 1f else p); scaleX = grown; scaleY = grown
             }.background(Glass.copy(alpha = .72f), RoundedCornerShape((size * .24f).dp)).border(1.dp, Color.White.copy(alpha = .55f), RoundedCornerShape((size * .24f).dp)))
             if (app.id in LocalStackedApps.current) StackPeek(iconSize)
+            val holdController = LocalHoldGesture.current
             AppIcon(app, null, Modifier.fillMaxSize()
                 .graphicsLayer {
-                    if (plate != null && !still) { val inside = 1f - (1f - FolderOrRoom.ICON_INSIDE) * plate(); scaleX = inside; scaleY = inside }
-                    // An app that is turned off keeps its place, dimmed, until it comes back (see keptWhileDisabled).
-                    if (!app.available) alpha = UNAVAILABLE_APP_ALPHA
+                    val holdScale = holdController?.scaleFor(app.id) ?: 1f
+                    val inside = if (plate != null && !still) 1f - (1f - FolderOrRoom.ICON_INSIDE) * plate() else 1f
+                    val total = inside * holdScale
+                    if (total != 1f) { scaleX = total; scaleY = total }
+                    // Hide static slot cleanly while floating unblurred Z-Layer 3 clone is active (zero double-icon ghosting).
+                    if (lifted) alpha = 0f
+                    else if (!app.available) alpha = UNAVAILABLE_APP_ALPHA
                 }
                 .pressFeedback(pressed || launching, lifted, size * .24f, kind = PressFeedback.Kind.APP), shape = RoundedCornerShape((size * .24f).dp))
             if (removeIcon != null) JiggleRemoveButton(stringResource(R.string.remove_from_home_2, app.label), onRemove = removeIcon)

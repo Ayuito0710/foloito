@@ -1,5 +1,9 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 package com.mccal.folio
 
+import com.folioplus.fork.glass.liquidGlassSurface
+import com.styropyr0.prismal.sources.prismalGlassLayer
+import com.styropyr0.prismal.sources.rememberPrismalGlassLayer
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.layer.drawLayer
@@ -194,6 +198,8 @@ internal fun settingsBackLabel(page: CustomizationPage, columns: Int): Int? = wh
 internal fun SettingsPageBack(page: CustomizationPage, onBack: () -> Unit) =
     ModalDialogBackHandler(enabled = page != CustomizationPage.OVERVIEW, onBack = onBack)
 
+internal val LocalSliderDragFinished = staticCompositionLocalOf<(() -> Unit)?> { null }
+
 @Composable
 internal fun CustomizationSheet(state: LauncherState, initiallyWide: Boolean, model: LauncherModel,
     initiallyUpright: Boolean = false,
@@ -308,6 +314,7 @@ internal fun CustomizationSheet(state: LauncherState, initiallyWide: Boolean, mo
                     }
     }
 
+    CompositionLocalProvider(LocalSliderDragFinished provides model::flushPending) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
     // iPad Settings / One UI on the unfolded screen: sidebar and page side by side, in either orientation.
     // Regular size class (both dimensions roomy), not a device check: the inner screen in either orientation.
@@ -505,6 +512,75 @@ internal fun CustomizationSheet(state: LauncherState, initiallyWide: Boolean, mo
                         }
                         }
                     }
+                    if (page == CustomizationPage.NOTIFICATIONS && com.folioplus.fork.core.ForkFeatureFlags.TOP_TRIGGER_CUSTOM_ZONE) { // [FOLIO+]
+                        val trigCtx = androidx.compose.ui.platform.LocalContext.current
+                        val trigVer by com.folioplus.fork.overlay.TopTriggerStore.version.collectAsStateWithLifecycle()
+                        val trigCfg = remember(trigVer) { com.folioplus.fork.overlay.TopTriggerStore.load(trigCtx) }
+                        DisposableEffect(Unit) { onDispose { com.folioplus.fork.overlay.TopTriggerStore.setDragging(false) } }
+                        LaunchedEffect(trigVer) {
+                            if (com.folioplus.fork.overlay.TopTriggerStore.draggingGuide.value) {
+                                kotlinx.coroutines.delay(900L)
+                                com.folioplus.fork.overlay.TopTriggerStore.setDragging(false)
+                            }
+                        }
+                        SettingsCard(stringResource(R.string.top_trigger_zone_title)) {
+                            val leftPct = com.folioplus.fork.overlay.TopTriggerZone.leftPercent(trigCfg.splitFraction)
+                            val rightPct = com.folioplus.fork.overlay.TopTriggerZone.rightPercent(trigCfg.splitFraction)
+                            CustomizationSlider(
+                                stringResource(R.string.top_trigger_height),
+                                stringResource(R.string.dp_value, trigCfg.heightDp.roundToInt()),
+                                trigCfg.heightDp,
+                                com.folioplus.fork.overlay.TopTriggerConfig.MIN_HEIGHT_DP..com.folioplus.fork.overlay.TopTriggerConfig.MAX_HEIGHT_DP,
+                                com.folioplus.fork.overlay.TopTriggerConfig.DEFAULT_HEIGHT_DP,
+                            ) { next ->
+                                com.folioplus.fork.overlay.TopTriggerStore.setDragging(true)
+                                com.folioplus.fork.overlay.TopTriggerStore.save(trigCtx, trigCfg.copy(heightDp = next.roundToInt().toFloat()))
+                            }
+                            CustomizationSlider(
+                                stringResource(R.string.top_trigger_split),
+                                stringResource(R.string.top_trigger_split_value, leftPct, rightPct),
+                                trigCfg.splitFraction,
+                                0f..1f,
+                                com.folioplus.fork.overlay.TopTriggerConfig.DEFAULT_SPLIT_FRACTION,
+                            ) { next ->
+                                com.folioplus.fork.overlay.TopTriggerStore.setDragging(true)
+                                com.folioplus.fork.overlay.TopTriggerStore.save(trigCtx, trigCfg.copy(splitFraction = (next * 20f).roundToInt() / 20f))
+                            }
+                            CustomizationSlider(
+                                stringResource(R.string.top_trigger_side_inset),
+                                stringResource(R.string.dp_value, trigCfg.sideInsetDp.roundToInt()),
+                                trigCfg.sideInsetDp,
+                                com.folioplus.fork.overlay.TopTriggerConfig.MIN_SIDE_INSET_DP..com.folioplus.fork.overlay.TopTriggerConfig.MAX_SIDE_INSET_DP,
+                                com.folioplus.fork.overlay.TopTriggerConfig.DEFAULT_SIDE_INSET_DP,
+                            ) { next ->
+                                com.folioplus.fork.overlay.TopTriggerStore.setDragging(true)
+                                com.folioplus.fork.overlay.TopTriggerStore.save(trigCtx, trigCfg.copy(sideInsetDp = next.roundToInt().toFloat()))
+                            }
+                            SettingsSwitch(
+                                stringResource(R.string.top_trigger_preview_switch),
+                                trigCfg.showPreviewGuide,
+                                { on ->
+                                    com.folioplus.fork.overlay.TopTriggerStore.setDragging(false)
+                                    com.folioplus.fork.overlay.TopTriggerStore.save(trigCtx, trigCfg.copy(showPreviewGuide = on))
+                                },
+                                "top-trigger-preview-switch",
+                            )
+                            CardNote(stringResource(R.string.top_trigger_preview_note))
+                            com.folioplus.fork.overlay.TopTriggerInlineBoundaryCard(trigCfg)
+                            if (!state.folioPanels) { // [FOLIO+]
+                                SettingsSwitch(
+                                    stringResource(R.string.top_trigger_over_apps_no_panels_switch),
+                                    trigCfg.applyOverAppsWithoutPanels,
+                                    { on ->
+                                        com.folioplus.fork.overlay.TopTriggerStore.setDragging(false)
+                                        com.folioplus.fork.overlay.TopTriggerStore.save(trigCtx, trigCfg.copy(applyOverAppsWithoutPanels = on))
+                                    },
+                                    "top-trigger-over-apps-no-panels-switch",
+                                )
+                                CardNote(stringResource(R.string.top_trigger_over_apps_no_panels_note))
+                            }
+                        }
+                    }
                     if (ccV2 && state.folioPanels) ControlCenterSettingsCards(state, model, onEditControlCenter)
                     }
                     if (page == CustomizationPage.SEARCH) SettingsCard(stringResource(R.string.spotlight)) {
@@ -522,6 +598,103 @@ internal fun CustomizationSheet(state: LauncherState, initiallyWide: Boolean, mo
                         if (iMessageApps.isNotEmpty()) {
                             IosMenuRow(stringResource(R.string.message_contacts_with), listOf<Pair<String?, String>>(null to stringResource(R.string.texting_app)) + iMessageApps.map { it.first to it.second },
                                 state.messagesApp, model::setMessagesApp, tag = "messages-app")
+                        }
+                    }
+                    if (page == CustomizationPage.SEARCH && com.folioplus.fork.core.ForkFeatureFlags.SPOTLIGHT_BYOK_AI) { // [FOLIO+]
+                        val byokCtx = androidx.compose.ui.platform.LocalContext.current
+                        val byokVersion by com.folioplus.fork.spotlight.ByokKeyVault.version.collectAsStateWithLifecycle()
+                        val byokCfg = remember(byokVersion) { com.folioplus.fork.spotlight.ByokKeyVault.loadConfig(byokCtx) }
+                        val hasSavedByokKey = remember(byokVersion, byokCfg.provider) {
+                            com.folioplus.fork.spotlight.ByokKeyVault.hasApiKey(byokCtx, byokCfg.provider)
+                        }
+                        val byokScope = rememberCoroutineScope()
+                        var keyDraft by remember(byokCfg.provider) { mutableStateOf("") }
+                        var testingByok by remember { mutableStateOf(false) }
+                        var byokTestResult by remember(byokCfg.provider) {
+                            mutableStateOf<com.folioplus.fork.spotlight.ByokTestResult?>(null)
+                        }
+                        SettingsCard(stringResource(R.string.byok_ai_card_title)) {
+                            IosMenuRow(
+                                stringResource(R.string.byok_provider_label),
+                                listOf(
+                                    com.folioplus.fork.spotlight.ByokProvider.OFF to stringResource(R.string.byok_provider_off),
+                                    com.folioplus.fork.spotlight.ByokProvider.GEMINI to stringResource(R.string.byok_provider_gemini),
+                                    com.folioplus.fork.spotlight.ByokProvider.OPENAI_COMPATIBLE to stringResource(R.string.byok_provider_openai),
+                                ),
+                                byokCfg.provider,
+                                { chosen ->
+                                    keyDraft = ""
+                                    byokTestResult = null
+                                    com.folioplus.fork.spotlight.ByokKeyVault.saveConfig(byokCtx, byokCfg.copy(provider = chosen))
+                                },
+                                tag = "byok-provider-menu",
+                            )
+                            if (byokCfg.provider != com.folioplus.fork.spotlight.ByokProvider.OFF) {
+                                com.folioplus.fork.spotlight.ByokConfigFields(
+                                    config = byokCfg,
+                                    hasSavedKey = hasSavedByokKey,
+                                    keyDraft = keyDraft,
+                                    onKeyDraftChange = { keyDraft = it },
+                                    onCommitKey = { raw ->
+                                        byokScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                            com.folioplus.fork.spotlight.ByokKeyVault.saveApiKey(byokCtx, byokCfg.provider, raw)
+                                        }
+                                    },
+                                    onClearKey = {
+                                        byokTestResult = null
+                                        com.folioplus.fork.spotlight.ByokKeyVault.clearApiKey(byokCtx, byokCfg.provider)
+                                    },
+                                    onRevealSavedKey = {
+                                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                            com.folioplus.fork.spotlight.ByokKeyVault.readApiKey(byokCtx, byokCfg.provider)
+                                        }
+                                    },
+                                    onConfigChange = { updated ->
+                                        byokTestResult = null
+                                        com.folioplus.fork.spotlight.ByokKeyVault.saveConfig(byokCtx, updated)
+                                    },
+                                )
+                                SettingsSwitch(
+                                    stringResource(R.string.byok_clipboard_chips_switch),
+                                    byokCfg.clipboardQuickChips,
+                                    { on -> com.folioplus.fork.spotlight.ByokKeyVault.saveConfig(byokCtx, byokCfg.copy(clipboardQuickChips = on)) },
+                                    "byok-clipboard-chips-switch",
+                                )
+                                CardNote(stringResource(R.string.byok_clipboard_chips_note))
+                                CardAction(
+                                    stringResource(R.string.byok_test_connection),
+                                    Modifier.fillMaxWidth().testTag("byok-test-connection"),
+                                    enabled = !testingByok,
+                                ) {
+                                    byokScope.launch {
+                                        testingByok = true
+                                        byokTestResult = null
+                                        val latestCfg = com.folioplus.fork.spotlight.ByokKeyVault.loadConfig(byokCtx)
+                                        val pendingRaw = keyDraft.trim()
+                                        val secret = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                            if (pendingRaw.isNotEmpty()) {
+                                                com.folioplus.fork.spotlight.ByokKeyVault.saveApiKey(byokCtx, latestCfg.provider, pendingRaw)
+                                                pendingRaw
+                                            } else {
+                                                com.folioplus.fork.spotlight.ByokKeyVault.readApiKey(byokCtx, latestCfg.provider)
+                                            }
+                                        }
+                                        byokTestResult = if (secret.isNullOrBlank()) {
+                                            com.folioplus.fork.spotlight.ByokTestResult.Failure(com.folioplus.fork.spotlight.ByokErrorKind.MISSING_KEY)
+                                        } else {
+                                            com.folioplus.fork.spotlight.ByokClient.testConnection(latestCfg, secret)
+                                        }
+                                        testingByok = false
+                                    }
+                                }
+                                if (testingByok) {
+                                    CardNote(stringResource(R.string.byok_test_connecting))
+                                } else {
+                                    byokTestResult?.let { res ->
+                                        CardNote(com.folioplus.fork.spotlight.byokTestStatusText(res))
+                                    }
+                                }
+                            }
                         }
                     }
                     if (page == CustomizationPage.SEARCH) SettingsCard(stringResource(R.string.suggestions)) {
@@ -576,12 +749,39 @@ internal fun CustomizationSheet(state: LauncherState, initiallyWide: Boolean, mo
                             CardNote(stringResource(R.string.today_suggestions_note))
                         }
                     }
-                    if (page == CustomizationPage.SEARCH) SettingsCard(stringResource(R.string.app_library)) {
-                        SettingsSwitch(stringResource(R.string.group_apps_into_categories), state.libraryCategories, model::setLibraryCategories, "library-categories-switch")
-                        if (state.profiles.any { it.isWork }) SettingsSwitch(stringResource(R.string.work_apps), state.libraryWork, model::setLibraryWork, "library-work-switch")
-                        HiddenAppsRow(state, model)
-                        SettingsSwitch(stringResource(R.string.add_new_apps_to_home_screen), state.addNewAppsToHome, model::setAddNewAppsToHome, "add-new-apps-switch")
-                        CardNote(stringResource(R.string.off_new_downloads_go_to_the_app_library))
+                    if (page == CustomizationPage.SEARCH) {
+                        var showCategoryManager by remember { mutableStateOf(false) }
+                        if (showCategoryManager) {
+                            ModalBottomSheet(
+                                onDismissRequest = { showCategoryManager = false },
+                                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                            ) {
+                                CategoryManagerSheet(
+                                    apps = state.apps.filter { it.id !in state.hiddenApps },
+                                    config = state.customCategories,
+                                    onConfigChange = model::setCustomCategories,
+                                    onDismiss = { showCategoryManager = false },
+                                )
+                            }
+                        }
+                        SettingsCard(stringResource(R.string.app_library)) {
+                            IosMenuRow(
+                                title = stringResource(R.string.app_library_style),
+                                options = listOf(
+                                    AppLibraryStyle.IOS_CATEGORIES to stringResource(R.string.app_library_style_ios),
+                                    AppLibraryStyle.MACOS_LAUNCHPAD to stringResource(R.string.app_library_style_launchpad),
+                                ),
+                                selected = state.appLibraryStyle,
+                                onSelect = model::setAppLibraryStyle,
+                                tag = "app-library-style",
+                            )
+                            CardAction(stringResource(R.string.manage_categories), onClick = { showCategoryManager = true })
+                            SettingsSwitch(stringResource(R.string.group_apps_into_categories), state.libraryCategories, model::setLibraryCategories, "library-categories-switch")
+                            if (state.profiles.any { it.isWork }) SettingsSwitch(stringResource(R.string.work_apps), state.libraryWork, model::setLibraryWork, "library-work-switch")
+                            HiddenAppsRow(state, model)
+                            SettingsSwitch(stringResource(R.string.add_new_apps_to_home_screen), state.addNewAppsToHome, model::setAddNewAppsToHome, "add-new-apps-switch")
+                            CardNote(stringResource(R.string.off_new_downloads_go_to_the_app_library))
+                        }
                     }
                     if (page == CustomizationPage.SEARCH) SettingsCard(stringResource(R.string.search)) {
                         // One choice instead of a switch: what sits above the dock at rest. Nothing is still in beta.
@@ -637,12 +837,27 @@ internal fun CustomizationSheet(state: LauncherState, initiallyWide: Boolean, mo
                     }
                     if (page == CustomizationPage.STATUS) SettingsCard(stringResource(R.string.side_rail)) {
                         SettingsSwitch(stringResource(R.string.left_handed_layout_rail_on_the_left), state.leftHanded, model::setLeftHanded, "left-handed-switch")
+                        if (com.folioplus.fork.core.ForkFeatureFlags.SIDEBAR_CONTINUOUS_SCROLL_AND_CAPSULE) { // [FOLIO+]
+                            SettingsSwitch(stringResource(R.string.dock_scrollable_switch), state.dockScrollable, model::setDockScrollable, "dock-scrollable-switch")
+                            CardNote(stringResource(R.string.dock_scrollable_note))
+                            SettingsSwitch(stringResource(R.string.quick_switcher), state.quickSwitcherEnabled, model::setQuickSwitcherEnabled, "quick-switcher-switch")
+                            CardNote(stringResource(R.string.quick_switcher_note))
+                        }
                         SettingsSwitch(stringResource(R.string.show_app_names), state.labels, model::setLabels, "label-switch")
                         if (state.labels) IosMenuRow(stringResource(R.string.name_size), LabelSize.entries.map { it to stringResource(it.label) }, state.labelSize, model::setLabelSize, tag = "label-size")
                         CardNote(stringResource(R.string.frost_and_outline_are_in_wallpaper_appea))
                     }
                     if (page == CustomizationPage.STATUS) SettingsCard(stringResource(R.string.status)) {
                         SettingsSwitch(stringResource(R.string.show_status_in_the_rail), state.verticalStatus, model::setVerticalStatus, "status-switch")
+                        if (com.folioplus.fork.core.ForkFeatureFlags.TOP_TRIGGER_CUSTOM_ZONE) { // [FOLIO+]
+                            val stCtx = androidx.compose.ui.platform.LocalContext.current
+                            val stVer by com.folioplus.fork.overlay.TopTriggerStore.version.collectAsStateWithLifecycle()
+                            val stCfg = remember(stVer) { com.folioplus.fork.overlay.TopTriggerStore.load(stCtx) }
+                            SettingsSwitch(stringResource(R.string.home_force_hide_status_bar), stCfg.forceHideStatusBar, { on ->
+                                com.folioplus.fork.overlay.TopTriggerStore.save(stCtx, stCfg.copy(forceHideStatusBar = on))
+                            }, "home-force-hide-status-switch")
+                            CardNote(stringResource(R.string.home_force_hide_status_bar_note))
+                        }
                         if (state.verticalStatus) {
                             IosMenuRow(stringResource(R.string.icon_style), StatusGlyph.entries.map { it to stringResource(it.label) }, st.glyph, { model.setStatusStyle(st.copy(glyph = it)) }, tag = "status-glyph")
                         if (st.glyph != StatusGlyph.ICONS && st.glyph != StatusGlyph.NONE) {
@@ -660,6 +875,28 @@ internal fun CustomizationSheet(state: LauncherState, initiallyWide: Boolean, mo
                             SettingsSwitch(stringResource(R.string.color_battery_when_charging_or_low), st.colorfulBattery, { model.setStatusStyle(st.copy(colorfulBattery = it)) }, "status-color")
                             SettingsSwitch(stringResource(R.string.charging_bolt), st.chargingBolt, { model.setStatusStyle(st.copy(chargingBolt = it)) }, "status-bolt")
                             CardNote(stringResource(R.string.status_colors_green_while_charging_orang))
+                            if (com.folioplus.fork.core.ForkFeatureFlags.SIDEBAR_CONTINUOUS_SCROLL_AND_CAPSULE) { // [FOLIO+]
+                                MenuDivider()
+                                Text(
+                                    stringResource(R.string.status_modules_header).uppercase(),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(top = FolioSpace.SMALL.dp),
+                                )
+                                SettingsSwitch(stringResource(R.string.status_module_sot), st.showSot, { model.setStatusStyle(st.copy(showSot = it)) }, "status-module-sot")
+                                SettingsSwitch(stringResource(R.string.status_module_vpn_dns), st.showVpnDns, { model.setStatusStyle(st.copy(showVpnDns = it)) }, "status-module-vpndns")
+                                SettingsSwitch(stringResource(R.string.status_module_tws_battery), st.showTwsBattery, { model.setStatusStyle(st.copy(showTwsBattery = it)) }, "status-module-tws")
+                                SettingsSwitch(stringResource(R.string.status_module_ringer), st.showRingerModule, { model.setStatusStyle(st.copy(showRingerModule = it)) }, "status-module-ringer")
+                                CardNote(stringResource(R.string.status_module_ringer_note))
+                                SettingsSwitch(stringResource(R.string.status_module_privacy), st.showPrivacyDot, { model.setStatusStyle(st.copy(showPrivacyDot = it)) }, "status-module-privacy")
+                                SettingsSwitch(stringResource(R.string.status_module_unread), st.showUnreadCount, { model.setStatusStyle(st.copy(showUnreadCount = it)) }, "status-module-unread")
+                                if (st.showSot) {
+                                    val sotCtx = androidx.compose.ui.platform.LocalContext.current
+                                    CardAction(stringResource(R.string.status_sot_reset), Modifier.testTag("status-sot-reset")) {
+                                        com.folioplus.fork.status.SotRuntime.reset(sotCtx)
+                                    }
+                                }
+                            }
                         }
                     }
                     if (page == CustomizationPage.ISLAND) {
@@ -1040,7 +1277,9 @@ internal fun CustomizationSheet(state: LauncherState, initiallyWide: Boolean, mo
                     if (DevBuild.isDevApp(androidx.compose.ui.platform.LocalContext.current)) SettingsCard(null) {
                         IosNavRow(DevBuild.DEVELOPER_LABEL, null, { onPage(CustomizationPage.DEVELOPER) }, "developer-row")
                     }
-                    CrashReportsCard()
+                    if ((sheetContext.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+                        CrashReportsCard()
+                    }
                     PerformanceCard()
                 }
                 CustomizationPage.MARKET -> {
@@ -1063,11 +1302,13 @@ internal fun CustomizationSheet(state: LauncherState, initiallyWide: Boolean, mo
                     }
                     // A code is redeemed in one place, Settings > Supporter, and this points at it rather than
                     // offering a second box that would take the same code for one feature only.
-                    SheetGroupLabel(stringResource(R.string.early_access))
-                    SheetGroup {
-                        IosActionRow(stringResource(R.string.supporter)) { onPage(CustomizationPage.SUPPORTER) }
+                    if (!com.folioplus.fork.core.ForkConfig.UNLOCK_ALL_SUPPORTER_FEATURES) { // [FOLIO+]
+                        SheetGroupLabel(stringResource(R.string.early_access))
+                        SheetGroup {
+                            IosActionRow(stringResource(R.string.supporter)) { onPage(CustomizationPage.SUPPORTER) }
+                        }
+                        CardNote(stringResource(R.string.the_market_is_here_early_for_supporters))
                     }
-                    CardNote(stringResource(R.string.the_market_is_here_early_for_supporters))
                     SheetGroupLabel(stringResource(R.string.installing_apps))
                     var installApps by remember { mutableStateOf(marketPrefs.installApps) }
                     SheetGroup {
@@ -1264,6 +1505,7 @@ internal fun CustomizationSheet(state: LauncherState, initiallyWide: Boolean, mo
         }
     }
     }
+    }
 }
 
 /** The iPad/iPhone Duo sidebar toggle: shows or hides the settings list over the page. */
@@ -1320,7 +1562,7 @@ internal fun CustomizationSheet(state: LauncherState, initiallyWide: Boolean, mo
         icon?.let { Image(it, null, Modifier.size(52.dp).clip(RoundedCornerShape(12.dp))) }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(stringResource(R.string.folio), color = androidx.compose.ui.graphics.Color.White, fontSize = FolioType.TITLE3.sp, fontWeight = FontWeight.SemiBold)
+            Text(stringResource(R.string.app_name), color = androidx.compose.ui.graphics.Color.White, fontSize = FolioType.TITLE3.sp, fontWeight = FontWeight.SemiBold) // [FOLIO+]
             Text(if (setupLeft > 0) pluralStringResource(R.plurals.setup_steps_left, setupLeft, setupLeft) else stringResource(R.string.home_panels_and_tweaks),
                 color = androidx.compose.ui.graphics.Color.White.copy(alpha = if (selected) .85f else .55f), fontSize = FolioType.COMPACT.sp)
         }
@@ -1385,7 +1627,7 @@ private fun HelpTip(icon: ImageVector, color: Long, title: String, detail: Strin
             val icon = remember { folioIconBitmap(context) }
             if (icon != null) androidx.compose.foundation.Image(icon, null, Modifier.size(44.dp).clip(RoundedCornerShape(FolioRadius.CONTROL.dp)))
             Column(Modifier.padding(start = FolioSpace.COMPACT.dp)) {
-                Text(stringResource(R.string.folio), color = androidx.compose.ui.graphics.Color.White, fontSize = FolioType.TITLE3.sp, fontWeight = FontWeight.Bold)
+                Text(stringResource(R.string.app_name), color = androidx.compose.ui.graphics.Color.White, fontSize = FolioType.TITLE3.sp, fontWeight = FontWeight.Bold) // [FOLIO+]
                 Text(stringResource(R.string.iphone_duo_for_your_fold_v, version), color = androidx.compose.ui.graphics.Color.White.copy(alpha = .55f), fontSize = FolioType.COMPACT.sp)
             }
         }
@@ -1395,7 +1637,7 @@ private fun HelpTip(icon: ImageVector, color: Long, title: String, detail: Strin
         // Folio's own launcher icon, like a tweak's preference banner.
         val icon = remember { folioIconBitmap(context) }
         if (icon != null) androidx.compose.foundation.Image(icon, null, Modifier.size(72.dp).clip(RoundedCornerShape(18.dp)))
-        Text(stringResource(R.string.folio), color = androidx.compose.ui.graphics.Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = FolioSpace.SMALL.dp))
+        Text(stringResource(R.string.app_name), color = androidx.compose.ui.graphics.Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = FolioSpace.SMALL.dp)) // [FOLIO+]
         Text(stringResource(R.string.iphone_duo_for_your_fold_v, version), color = androidx.compose.ui.graphics.Color.White.copy(alpha = .55f), fontSize = FolioType.COMPACT.sp)
     }
 }
@@ -1500,6 +1742,13 @@ internal val SettingsIndex: List<Triple<Int, Int, CustomizationPage>> = listOf(
     Triple(R.string.settings_dock_and_status_position, R.string.settings_keywords_dock_and_status_position, CustomizationPage.HOME),
     Triple(R.string.settings_rounded_screen_corners, R.string.settings_keywords_rounded_screen_corners, CustomizationPage.WALLPAPER),
     Triple(R.string.glass, R.string.settings_keywords_glass, CustomizationPage.WALLPAPER),
+    Triple(R.string.glass_tone_title, R.string.settings_keywords_glass_tone, CustomizationPage.WALLPAPER),
+    Triple(R.string.liquid_glass_title, R.string.settings_keywords_liquid_glass, CustomizationPage.WALLPAPER),
+    Triple(R.string.glass_blur_slider, R.string.settings_keywords_liquid_sliders, CustomizationPage.WALLPAPER),
+    Triple(R.string.glass_tint_slider, R.string.settings_keywords_liquid_sliders, CustomizationPage.WALLPAPER),
+    Triple(R.string.glass_liquid_slider, R.string.settings_keywords_liquid_sliders, CustomizationPage.WALLPAPER),
+    Triple(R.string.gyro_specular_rim, R.string.settings_keywords_liquid_sliders, CustomizationPage.WALLPAPER),
+    Triple(R.string.placement_mode_title, R.string.settings_keywords_placement_mode, CustomizationPage.HOME),
     Triple(R.string.folders, R.string.settings_keywords_folders, CustomizationPage.HOME),
     Triple(R.string.software_update, R.string.settings_keywords_software_update, CustomizationPage.SOFTWARE_UPDATE),
     Triple(R.string.tweak_library, R.string.settings_keywords_tweak_library, CustomizationPage.TWEAK_LIBRARY),
@@ -1524,6 +1773,8 @@ internal val SettingsIndex: List<Triple<Int, Int, CustomizationPage>> = listOf(
     Triple(R.string.notification_badges, R.string.settings_keywords_notification_badges, CustomizationPage.STATUS),
     Triple(R.string.settings_live_clock_and_calendar_icons, R.string.settings_keywords_live_clock_and_calendar_icons, CustomizationPage.STATUS),
     Triple(R.string.settings_side_bar_status_bar, R.string.settings_keywords_side_bar_status_bar, CustomizationPage.STATUS),
+    Triple(R.string.dock_scrollable_switch, R.string.settings_keywords_dock_scrollable, CustomizationPage.STATUS),
+    Triple(R.string.status_modules_header, R.string.settings_keywords_status_modules, CustomizationPage.STATUS),
     Triple(R.string.dynamic_island, R.string.settings_keywords_dynamic_island, CustomizationPage.ISLAND),
     Triple(R.string.settings_other_notifications_in_the_islan, R.string.settings_keywords_other_notifications_in_the_islan, CustomizationPage.ISLAND_APPS),
     Triple(R.string.settings_island_and_dock_in_every_app, R.string.settings_keywords_island_and_dock_in_every_app, CustomizationPage.ISLAND),
@@ -1532,8 +1783,11 @@ internal val SettingsIndex: List<Triple<Int, Int, CustomizationPage>> = listOf(
     Triple(R.string.island_advanced, R.string.settings_keywords_island_advanced, CustomizationPage.ISLAND),
     Triple(R.string.notification_center, R.string.settings_keywords_notification_center, CustomizationPage.NOTIFICATIONS),
     Triple(R.string.control_center, R.string.settings_keywords_control_center, CustomizationPage.NOTIFICATIONS),
+    Triple(R.string.top_trigger_zone_title, R.string.settings_keywords_top_trigger, CustomizationPage.NOTIFICATIONS),
     Triple(R.string.spotlight, R.string.settings_keywords_spotlight, CustomizationPage.SEARCH),
+    Triple(R.string.byok_ai_card_title, R.string.settings_keywords_byok_ai, CustomizationPage.SEARCH),
     Triple(R.string.app_library, R.string.settings_keywords_app_library, CustomizationPage.SEARCH),
+    Triple(R.string.app_library_style, R.string.settings_keywords_app_library_style, CustomizationPage.SEARCH),
     Triple(R.string.settings_search_button_swipe_down, R.string.settings_keywords_search_button_swipe_down, CustomizationPage.SEARCH),
     Triple(R.string.settings_page_dots_haptics, R.string.settings_keywords_page_dots_haptics, CustomizationPage.GESTURES),
     Triple(R.string.settings_gestures_pull_downs, R.string.settings_keywords_gestures_pull_downs, CustomizationPage.GESTURES),
@@ -1574,7 +1828,8 @@ internal val SettingsRows: List<Pair<Int, CustomizationPage>> = listOf(
     R.string.dock_height to CustomizationPage.HOME,
     R.string.dock_size to CustomizationPage.HOME,
     R.string.center_dock_on_the_side to CustomizationPage.HOME,
-    R.string.fit_more_dock_apps to CustomizationPage.HOME,
+    R.string.side_bar_edge_buffer to CustomizationPage.HOME,
+    R.string.bottom_dock_vertical_offset to CustomizationPage.HOME,
     R.string.full_width_home to CustomizationPage.HOME,
     R.string.separate_upright_layout to CustomizationPage.HOME,
     R.string.unfolded_seamless_spacing to CustomizationPage.HOME,
@@ -1591,6 +1846,12 @@ internal val SettingsRows: List<Pair<Int, CustomizationPage>> = listOf(
     R.string.shade_pull to CustomizationPage.NOTIFICATIONS,
     R.string.pull_tab to CustomizationPage.NOTIFICATIONS,
     R.string.pull_target_title to CustomizationPage.NOTIFICATIONS,
+    R.string.top_trigger_zone_title to CustomizationPage.NOTIFICATIONS,
+    R.string.top_trigger_height to CustomizationPage.NOTIFICATIONS,
+    R.string.top_trigger_split to CustomizationPage.NOTIFICATIONS,
+    R.string.top_trigger_side_inset to CustomizationPage.NOTIFICATIONS,
+    R.string.top_trigger_preview_switch to CustomizationPage.NOTIFICATIONS,
+    R.string.top_trigger_over_apps_no_panels_switch to CustomizationPage.NOTIFICATIONS,
     R.string.notification_sections to CustomizationPage.NOTIFICATIONS,
     R.string.control_center_side to CustomizationPage.NOTIFICATIONS,
     R.string.badge_size to CustomizationPage.STATUS,
@@ -1602,7 +1863,27 @@ internal val SettingsRows: List<Pair<Int, CustomizationPage>> = listOf(
     R.string.left_handed_layout_rail_on_the_left to CustomizationPage.STATUS,
     R.string.show_app_names to CustomizationPage.STATUS,
     R.string.show_status_in_the_rail to CustomizationPage.STATUS,
+    R.string.home_force_hide_status_bar to CustomizationPage.STATUS,
+    R.string.dock_scrollable_switch to CustomizationPage.STATUS,
+    R.string.quick_switcher to CustomizationPage.STATUS,
+    R.string.app_library_style to CustomizationPage.SEARCH,
+    R.string.glass_tone_title to CustomizationPage.WALLPAPER,
+    R.string.status_module_sot to CustomizationPage.STATUS,
+    R.string.status_module_vpn_dns to CustomizationPage.STATUS,
+    R.string.status_module_tws_battery to CustomizationPage.STATUS,
+    R.string.status_module_ringer to CustomizationPage.STATUS,
+    R.string.status_module_privacy to CustomizationPage.STATUS,
+    R.string.status_module_unread to CustomizationPage.STATUS,
+    R.string.status_sot_reset to CustomizationPage.STATUS,
     R.string.silent_mode_icon to CustomizationPage.STATUS,
+    R.string.liquid_glass_title to CustomizationPage.WALLPAPER,
+    R.string.glass_blur_slider to CustomizationPage.WALLPAPER,
+    R.string.glass_tint_slider to CustomizationPage.WALLPAPER,
+    R.string.glass_liquid_slider to CustomizationPage.WALLPAPER,
+    R.string.gyro_specular_rim to CustomizationPage.WALLPAPER,
+    R.string.placement_mode_title to CustomizationPage.HOME,
+    R.string.reset_free_positions to CustomizationPage.HOME,
+    R.string.manage_categories to CustomizationPage.SEARCH,
     R.string.dock_handle_on_the_rail_edge to CustomizationPage.ISLAND,
     R.string.dont_double_up_with_android_pop_ups to CustomizationPage.ISLAND,
     R.string.headphones_speakers to CustomizationPage.ISLAND,
@@ -1623,6 +1904,9 @@ internal val SettingsRows: List<Pair<Int, CustomizationPage>> = listOf(
     R.string.search_button_opens_the_google_app to CustomizationPage.SEARCH,
     R.string.search_with_enter to CustomizationPage.SEARCH,
     R.string.work_apps to CustomizationPage.SEARCH,
+    R.string.byok_provider_label to CustomizationPage.SEARCH,
+    R.string.byok_clipboard_chips_switch to CustomizationPage.SEARCH,
+    R.string.byok_test_connection to CustomizationPage.SEARCH,
     R.string.show_after_unlocking to CustomizationPage.LOCK,
     R.string.standby_half_open_like_a_laptop to CustomizationPage.FOLD,
     R.string.standby_standing_as_a_tent to CustomizationPage.FOLD,
@@ -1688,9 +1972,6 @@ internal val SettingsRows: List<Pair<Int, CustomizationPage>> = listOf(
     R.string.other_notifications_2 to CustomizationPage.ISLAND,
     R.string.suggestions to CustomizationPage.TODAY,
     R.string.rounded_corners to CustomizationPage.WALLPAPER,
-    R.string.outline to CustomizationPage.WALLPAPER,
-    R.string.style to CustomizationPage.WALLPAPER,
-    R.string.wallpaper_tint to CustomizationPage.WALLPAPER,
     R.string.screen_saver to CustomizationPage.FOLD,
     R.string.restore to CustomizationPage.BACKUP,
     R.string.dark_appearance to CustomizationPage.FOCUS,
@@ -1742,6 +2023,7 @@ internal val SettingsRows: List<Pair<Int, CustomizationPage>> = listOf(
     R.string.bridge_root_share to CustomizationPage.SYSTEM_BRIDGE,
     R.string.bridge_details to CustomizationPage.SYSTEM_BRIDGE,
     R.string.bridge_root_report to CustomizationPage.SYSTEM_BRIDGE,
+    R.string.bridge_root_verify_actions to CustomizationPage.SYSTEM_BRIDGE,
     R.string.bridge_advanced to CustomizationPage.SYSTEM_BRIDGE,
     R.string.bridge_rootgrant_allow to CustomizationPage.SYSTEM_BRIDGE,
     R.string.bridge_rootgrant_do to CustomizationPage.SYSTEM_BRIDGE,
@@ -2392,13 +2674,30 @@ internal val LocalDeviceStatus = androidx.compose.runtime.compositionLocalOf { D
  */
 @Composable internal fun MiniHomePreview(stagedBitmap: android.graphics.Bitmap?, state: LauncherState,
     previewHeight: androidx.compose.ui.unit.Dp, framed: Boolean = true,
-    /** The Side Bar (status, dock and search): off for the second page of an unfolded preview, which has one Side Bar. */
     sideBar: Boolean = true,
-    /** The cover's layout by default; the inner screen's for an unfolded preview. */
     preset: LayoutPreset = state.compact,
-    /** Which Home page to draw: the one Home is on (LocalPreviewPage) unless a caller pins one. */
     page: Int = LocalPreviewPage.current,
-    /** Off when the caller draws the picture itself (the full-screen wallpaper preview), so only Home's own parts are drawn. */
+    background: Boolean = true) {
+    val peekingNow = SettingsPeek.active
+    val frozenState = remember(peekingNow) { state }
+    val frozenPreset = remember(peekingNow) { preset }
+    MiniHomePreviewContent(
+        stagedBitmap = stagedBitmap,
+        state = if (peekingNow) frozenState else state,
+        previewHeight = previewHeight,
+        framed = framed,
+        sideBar = sideBar,
+        preset = if (peekingNow) frozenPreset else preset,
+        page = page,
+        background = background,
+    )
+}
+
+@Composable private fun MiniHomePreviewContent(stagedBitmap: android.graphics.Bitmap?, state: LauncherState,
+    previewHeight: androidx.compose.ui.unit.Dp, framed: Boolean = true,
+    sideBar: Boolean = true,
+    preset: LayoutPreset = state.compact,
+    page: Int = LocalPreviewPage.current,
     background: Boolean = true) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val backgroundRevision = LauncherBackgroundCache.revision.intValue
@@ -2409,12 +2708,14 @@ internal val LocalDeviceStatus = androidx.compose.runtime.compositionLocalOf { D
     val ink = homeInkFor(state.homeInk, tone.prefersDarkText)
     val basePalette = LocalDuoPalette.current
     val glass = if (state.glassTintAmount > 0f) tintedGlass(basePalette.glass, tone.primary, state.glassTintAmount) else basePalette.glass
-    // Home page 1 drawn at a real cover-screen size with Folio's own layout math and parts (widget cards, icons,
-    // status rail, dock, search pill), then scaled down, so the preview matches Home instead of approximating it.
-    val refW = 420f; val refH = 720f
+    val cfg = androidx.compose.ui.platform.LocalConfiguration.current
+    val rawW = cfg.screenWidthDp.toFloat().takeIf { it >= 280f } ?: 393f
+    val rawH = cfg.screenHeightDp.toFloat().takeIf { it >= 420f } ?: 852f
+    val refW = if (framed) rawW else rawW.coerceIn(320f, 440f)
+    val refH = if (framed) rawH else rawH.coerceIn(520f, 960f)
     val geometry = homeGeometry(refW, refH, preset, state.labels, statusHeight = if (state.verticalStatus) 180f else 0f, labelHeight = 20f,
         appRows = state.homeAppRows, dockSlots = state.dock.size, statusRail = state.verticalStatus,
-        railControls = if (state.searchPill) 0 else 1, // the Home pages' rail, as Home lays it out
+        railControls = if (state.searchPill) 0 else 1,
         widgetsFillRows = FeatureGate.WIDGETS_FILL_ROWS.isOpen(androidx.compose.ui.platform.LocalContext.current),
         shrinkIconsForRows = state.homeRows > BASE_APP_ROWS,
         duoSpacing = FeatureGate.DUO_SPACING.isOpen(androidx.compose.ui.platform.LocalContext.current))
@@ -2426,19 +2727,30 @@ internal val LocalDeviceStatus = androidx.compose.runtime.compositionLocalOf { D
     val left = state.leftHanded
     val railAlign = if (left) Alignment.TopStart else Alignment.TopEnd
     val railEdge = if (left) Modifier.padding(start = FolioSpace.MEDIUM.dp) else Modifier.padding(end = FolioSpace.MEDIUM.dp)
-    // A thin black bezel with the screen's own corners inside it, so the preview reads as the phone, not a card.
-    val corner = 26.dp * (previewHeight.value / 260f)
-    val bezel = previewHeight * .022f
-    Column(if (framed) Modifier.fillMaxWidth() else Modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(if (!framed) Modifier else Modifier.clip(RoundedCornerShape(corner + bezel)).background(FolioColors.PreviewBezel)
-            .border(1.dp, androidx.compose.ui.graphics.Color.White.copy(alpha = .2f), RoundedCornerShape(corner + bezel)).padding(bezel)) {
-        Box(Modifier.height(previewHeight).width(previewHeight * (refW / refH))
-            .clip(RoundedCornerShape(if (framed) corner else 0.dp))
-            .testTag("customization-home-preview").clearedDescription(R.string.preview_of_home), contentAlignment = Alignment.Center) {
+    val previewPrismalBackdrop = rememberPrismalGlassLayer()
+    val previewConfig = remember(state.liquidRefractionEnabled, state.liquidAmount, state.glassToneMode, state.glassFinish, tone.prefersDarkText) {
+        state.duolioGlassConfig(overLight = tone.prefersDarkText)
+    }
+    val previewLiquidSettings = remember(state.glassToneMode, state.blurAmount, state.tintAmount, state.liquidAmount, state.gyroSpecularEnabled) {
+        state.duolioLiquidGlassSettings()
+    }
+    val previewLuminance = rememberSystemWallpaperLuminance(state.systemWallpaper, tone)
+    val frameW = previewHeight * (refW / refH)
+    val previewScreenContent: @Composable BoxScope.() -> Unit = {
+        Box(Modifier.fillMaxSize().testTag("customization-home-preview").clearedDescription(R.string.preview_of_home), contentAlignment = Alignment.Center) {
             Box(Modifier.requiredSize(refW.dp, refH.dp).graphicsLayer { scaleX = scale; scaleY = scale }) {
                 if (background) {
-                if (state.systemWallpaper) Box(Modifier.matchParentSize().background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(
-                    androidx.compose.ui.graphics.Color(tone.primary ?: 0xFF5A6B78.toInt()), androidx.compose.ui.graphics.Color(tone.secondary ?: tone.primary ?: 0xFF2E3A42.toInt())))))
+                Box(Modifier.matchParentSize().prismalGlassLayer(previewPrismalBackdrop)) {
+                if (state.systemWallpaper) {
+                    val primaryCol = androidx.compose.ui.graphics.Color(tone.primary ?: 0xFF5A6B78.toInt())
+                    val secondaryCol = androidx.compose.ui.graphics.Color(tone.secondary ?: tone.primary ?: 0xFF2E3A42.toInt())
+                    val tertiaryCol = androidx.compose.ui.graphics.lerp(primaryCol, secondaryCol, 0.45f)
+                    Box(Modifier.matchParentSize().background(androidx.compose.ui.graphics.Brush.linearGradient(
+                        0.0f to primaryCol,
+                        0.5f to tertiaryCol,
+                        1.0f to secondaryCol,
+                    )))
+                }
                 else {
                     DuneWallpaper()
                     bitmap?.let { Image(it.asImageBitmap(), null, Modifier.matchParentSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop) }
@@ -2449,7 +2761,17 @@ internal val LocalDeviceStatus = androidx.compose.runtime.compositionLocalOf { D
                 // background; on Home the same scrim is baked into the background's cached layer.
                 HomeScrim.of(state.homeScrim, ink.dark, previewDim).let { if (it.draws) Box(Modifier.matchParentSize().homeScrim(it)) }
                 }
-                CompositionLocalProvider(LocalHomeInk provides ink, LocalDuoPalette provides basePalette.copy(glass = glass), LocalHomeIconSize provides geometry.iconSize) {
+                }
+                CompositionLocalProvider(
+                    LocalHomeInk provides ink,
+                    LocalDuoPalette provides basePalette.copy(glass = glass),
+                    LocalHomeIconSize provides geometry.iconSize,
+                    LocalPrismalWallpaperBackdrop provides previewPrismalBackdrop,
+                    LocalPrismalSceneBackdrop provides previewPrismalBackdrop,
+                    LocalDuolioGlassConfig provides previewConfig,
+                    LocalDuolioLiquidGlassSettings provides previewLiquidSettings,
+                    LocalWallpaperLuminance provides previewLuminance,
+                ) {
                     Box(Modifier.offset(x = (if (left) refW - 16f - geometry.gridWidth else 16f).dp, y = geometry.contentTop.dp).width(geometry.gridWidth.dp).height((cells.height(shownRows)).dp)) {
                         placements.forEach { w ->
                             // A freely placed widget (Place Freely) is drawn a part of a cell from its cells, as on Home.
@@ -2484,8 +2806,14 @@ internal val LocalDeviceStatus = androidx.compose.runtime.compositionLocalOf { D
                     // A bottom dock bar: beside the status Side Bar, or the whole width when there is none (Full-Width Home).
                     if (sideBar && geometry.horizontalDock) Box(Modifier.align(if (!geometry.dockBesideRail) Alignment.BottomCenter else if (left) Alignment.BottomEnd else Alignment.BottomStart)
                         .width((if (geometry.dockBesideRail) refW - preset.dockWidth - 28f else refW).dp).padding(bottom = 58.dp), contentAlignment = Alignment.Center) { Row(Modifier
-                        .height(geometry.dockBarHeight.dp).background(glass.copy(alpha = state.statusStyle.railGlass), RoundedCornerShape(FolioRadius.RAIL.dp))
-                        .border(1.dp, LocalGlassLook.current.outlineColor, RoundedCornerShape(FolioRadius.RAIL.dp)).padding(horizontal = FolioSpace.SMALL.dp), verticalAlignment = Alignment.CenterVertically) {
+                        .height(geometry.dockBarHeight.dp)
+                        .then(if (com.folioplus.fork.core.ForkFeatureFlags.SIDEBAR_CONTINUOUS_SCROLL_AND_CAPSULE) { // [FOLIO+]
+                            Modifier.liquidGlassSurface(cornerRadius = FolioRadius.RAIL.dp)
+                        } else {
+                            Modifier.background(glass.copy(alpha = state.statusStyle.railGlass), RoundedCornerShape(FolioRadius.RAIL.dp))
+                                .border(1.dp, LocalGlassLook.current.outlineColor, RoundedCornerShape(FolioRadius.RAIL.dp))
+                        })
+                        .padding(horizontal = FolioSpace.SMALL.dp), verticalAlignment = Alignment.CenterVertically) {
                         state.dock.forEach { id ->
                             Box(Modifier.width(geometry.dockPitch.dp), contentAlignment = Alignment.Center) {
                                 id?.let(apps::get)?.let { AppIcon(it, null, Modifier.size(geometry.dockIcon.dp), shape = RoundedCornerShape(11.dp)) }
@@ -2493,9 +2821,15 @@ internal val LocalDeviceStatus = androidx.compose.runtime.compositionLocalOf { D
                         }
                     } }
                     else if (sideBar) Column(Modifier.align(railAlign).then(railEdge).offset(y = geometry.dockTop.dp).width(preset.dockWidth.dp)
-                        .height(geometry.dockHeight.dp).background(glass.copy(alpha = state.statusStyle.railGlass), RoundedCornerShape(FolioRadius.RAIL.dp))
-                        .border(1.dp, LocalGlassLook.current.outlineColor, RoundedCornerShape(FolioRadius.RAIL.dp)).padding(vertical = FolioSpace.SMALL.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        state.dock.forEach { id ->
+                        .height(geometry.dockHeight.dp)
+                        .then(if (com.folioplus.fork.core.ForkFeatureFlags.SIDEBAR_CONTINUOUS_SCROLL_AND_CAPSULE) { // [FOLIO+]
+                            Modifier.liquidGlassSurface(cornerRadius = FolioRadius.RAIL.dp)
+                        } else {
+                            Modifier.background(glass.copy(alpha = state.statusStyle.railGlass), RoundedCornerShape(FolioRadius.RAIL.dp))
+                                .border(1.dp, LocalGlassLook.current.outlineColor, RoundedCornerShape(FolioRadius.RAIL.dp))
+                        })
+                        .padding(vertical = FolioSpace.SMALL.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        state.dock.take(MIN_DOCK_SLOTS).forEach { id ->
                             Box(Modifier.fillMaxWidth().height(geometry.dockRowHeight.dp), contentAlignment = Alignment.Center) {
                                 id?.let(apps::get)?.let { AppIcon(it, null, Modifier.size(geometry.dockIcon.dp), shape = RoundedCornerShape(11.dp)) }
                             }
@@ -2508,6 +2842,22 @@ internal val LocalDeviceStatus = androidx.compose.runtime.compositionLocalOf { D
                 }
             }
         }
+    }
+    Column(if (framed) Modifier.fillMaxWidth() else Modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        if (framed) {
+            val viewportShape = RoundedCornerShape(24.dp)
+            Box(
+                Modifier
+                    .size(width = frameW, height = previewHeight)
+                    .clip(viewportShape)
+                    .border(0.75.dp, androidx.compose.ui.graphics.Color.White.copy(alpha = 0.22f), viewportShape),
+            ) {
+                previewScreenContent()
+            }
+        } else {
+            Box(Modifier.size(frameW, previewHeight)) {
+                previewScreenContent()
+            }
         }
         if (framed && state.systemWallpaper) CardNote(stringResource(R.string.colors_from_your_android_wallpaper_apps), Modifier.padding(top = FolioSpace.SNUG.dp))
     }
@@ -3158,12 +3508,30 @@ private class DuetHome(val layer: androidx.compose.ui.graphics.layer.GraphicsLay
         if (!FeatureGate.WIDGETS_FILL_ROWS.isOpen(androidx.compose.ui.platform.LocalContext.current))
             CustomizationSlider(stringResource(R.string.widget_size), "${(p.widgetScale * 100).roundToInt()}%", p.widgetScale, .8f..1.25f, d.widgetScale, peek = true) { model.setPreset(screen, p.copy(widgetScale = it)) }
         // Automatic says which number it landed on, so the count is never a mystery.
-        IosMenuRow(stringResource(R.string.rows), listOf(0 to stringResource(R.string.automatic_rows_count, state.automaticHomeRowsFor(screen)), 4 to "4", 5 to "5", 6 to "6", 7 to "7"), state.homeRows, model::setHomeRows, tag = "home-rows")
-        CardNote(stringResource(R.string.automatic_adds_up_to_3_more_rows_of_apps))
+        IosMenuRow(
+            stringResource(R.string.rows),
+            listOf(0 to stringResource(R.string.automatic_rows_count, state.automaticHomeRowsFor(screen)), 4 to "4", 5 to "5", 6 to "6", 7 to "7", 8 to "8", 9 to "9", 10 to "10"),
+            state.homeRows,
+            model::setHomeRows,
+            tag = "home-rows",
+        )
+        CardNote(stringResource(R.string.automatic_adds_up_to_6_more_rows_of_apps))
         val rowsContext = androidx.compose.ui.platform.LocalContext.current
         CardNote(automaticRowsNote(state, rowsContext.strings()))
     }
     SettingsCard(stringResource(R.string.position)) {
+        IosMenuRow(
+            title = stringResource(R.string.placement_mode_title),
+            options = HomePlacementMode.entries.map { it to stringResource(it.label) },
+            selected = state.homePlacementMode,
+            onSelect = model::setHomePlacementMode,
+            tag = "home-placement-mode",
+        )
+        CardNote(stringResource(state.homePlacementMode.description))
+        if (state.homePlacementMode != HomePlacementMode.GRID && (state.subgridItemOffsets.isNotEmpty() || state.freeformPositions.isNotEmpty())) {
+            IosActionRow(stringResource(R.string.reset_free_positions), "reset-free-positions", onClick = model::resetFreePositionsToGrid)
+            MenuDivider()
+        }
         IosMenuRow(stringResource(R.string.apps), listOf(false to stringResource(R.string.centered), true to stringResource(R.string.top)), p.pageTop,
             { model.setPreset(screen, p.copy(pageTop = it)) }, tag = "page-position")
         IosMenuRow(stringResource(R.string.status), listOf(true to stringResource(R.string.level_with_apps), false to stringResource(R.string.custom)), p.statusAlignToGrid,
@@ -3178,6 +3546,17 @@ private class DuetHome(val layer: androidx.compose.ui.graphics.layer.GraphicsLay
         CardNote(stringResource(R.string.full_width_home_note))
     }
     SettingsCard(stringResource(R.string.dock)) {
+        val dockCtx = androidx.compose.ui.platform.LocalContext.current
+        val cfg = androidx.compose.ui.platform.LocalConfiguration.current
+        val slabVersion by com.folioplus.fork.slab.SlabErgonomicsStore.version.collectAsStateWithLifecycle()
+        val slabConfig = remember(slabVersion) { com.folioplus.fork.slab.SlabErgonomicsStore.load(dockCtx) }
+        val regularHome = fitsRegularHomeLayout(cfg.screenWidthDp.toFloat(), cfg.screenHeightDp.toFloat(), cfg.classScale)
+        val tallRegular = regularHome && cfg.screenHeightDp > cfg.screenWidthDp
+        val isBottomDock = when (p.dockPlacement) {
+            DockPlacement.AUTOMATIC -> tallRegular
+            DockPlacement.SIDE -> false
+            DockPlacement.BOTTOM -> regularHome || (cfg.screenHeightDp > cfg.screenWidthDp && cfg.screenHeightDp.toFloat() >= HOME_REGULAR_MIN_HEIGHT_DP)
+        }
         IosMenuRow(stringResource(R.string.placement), listOf(DockPlacement.AUTOMATIC to stringResource(R.string.automatic), DockPlacement.SIDE to stringResource(R.string.side_rail), DockPlacement.BOTTOM to stringResource(R.string.bottom)),
             p.dockPlacement, { model.setPreset(screen, p.copy(dockPlacement = it)) }, tag = "dock-placement")
         // Size grows the dock's apps and the dock with them; Width then still sets the dock's own width.
@@ -3186,8 +3565,30 @@ private class DuetHome(val layer: androidx.compose.ui.graphics.layer.GraphicsLay
         }
         CustomizationSlider(stringResource(R.string.width), stringResource(R.string.dp_value, p.dockWidth.toInt()), p.dockWidth, 56f..MAX_DOCK_WIDTH, LayoutPreset().dockWidth, peek = true) { model.setPreset(screen, p.copy(dockWidth = it)) }
         CustomizationSlider(stringResource(R.string.space_between_dock_apps), stringResource(R.string.dp_value, p.dockSpacing.toInt()), p.dockSpacing, 0f..24f, 0f, peek = true) { model.setPreset(screen, p.copy(dockSpacing = it)) }
-        if (p.dockPlacement != DockPlacement.BOTTOM) SettingsSwitch(stringResource(R.string.fit_more_dock_apps), p.dockCompact, { model.setPreset(screen, p.copy(dockCompact = it)) })
-        if (p.dockPlacement != DockPlacement.BOTTOM && p.dockCompact) CardNote(stringResource(R.string.fit_more_dock_apps_note))
+        if (!isBottomDock) {
+            CustomizationSlider(
+                stringResource(R.string.side_bar_edge_buffer),
+                stringResource(R.string.dp_value, slabConfig.sideBarEdgeBufferDp.roundToInt()),
+                slabConfig.sideBarEdgeBufferDp,
+                0f..com.folioplus.fork.slab.SlabErgonomicsConfig.MAX_EDGE_BUFFER_DP,
+                com.folioplus.fork.slab.SlabErgonomicsConfig.DEFAULT_EDGE_BUFFER_DP,
+                peek = true,
+            ) { next ->
+                com.folioplus.fork.slab.SlabErgonomicsStore.save(dockCtx, slabConfig.copy(sideBarEdgeBufferDp = next.roundToInt().toFloat()))
+            }
+        } else {
+            CustomizationSlider(
+                stringResource(R.string.bottom_dock_vertical_offset),
+                stringResource(R.string.dp_value, state.bottomDockVerticalOffsetDp.roundToInt()),
+                state.bottomDockVerticalOffsetDp,
+                0f..48f,
+                8f,
+                peek = true,
+            ) { next ->
+                model.setBottomDockVerticalOffsetDp(next.roundToInt().toFloat())
+            }
+            CardNote(stringResource(R.string.bottom_dock_vertical_offset_note))
+        }
         if (p.dockPlacement != DockPlacement.BOTTOM) SettingsSwitch(stringResource(R.string.center_dock_on_the_side), p.dockCentered, { model.setPreset(screen, p.copy(dockCentered = it)) })
         if (p.dockPlacement != DockPlacement.BOTTOM && !p.dockCentered) SettingsSwitch(stringResource(R.string.align_dock_with_app_rows), p.dockAlignToGrid, { model.setPreset(screen, p.copy(dockAlignToGrid = it)) })
         if (!p.dockAlignToGrid && !p.dockCentered && p.dockPlacement != DockPlacement.BOTTOM) CustomizationSlider(stringResource(R.string.dock_height), "${(p.dockPosition * 100).toInt()}%", p.dockPosition, 0f..1f,
@@ -3318,10 +3719,27 @@ private class DuetHome(val layer: androidx.compose.ui.graphics.layer.GraphicsLay
     val touching = peek && (dragged || pressed)
     var bounds by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
     val span = range.endInclusive - range.start
-    if (touching) SideEffect {
-        SettingsPeek.value = PeekSlider(label, valueLabel, if (span > 0f) ((value - range.start) / span).coerceIn(0f, 1f) else 0f, bounds)
+    val fraction = if (span > 0f) ((value - range.start) / span).coerceIn(0f, 1f) else 0f
+    val onFinished = LocalSliderDragFinished.current
+    LaunchedEffect(touching) {
+        if (touching) {
+            SettingsPeek.start(label, valueLabel, fraction, bounds)
+        } else {
+            SettingsPeek.end()
+            onFinished?.invoke()
+        }
     }
-    DisposableEffect(touching) { onDispose { if (touching) SettingsPeek.value = null } }
+    if (touching) SideEffect {
+        SettingsPeek.update(valueLabel, fraction)
+    }
+    DisposableEffect(touching) {
+        onDispose {
+            if (touching) {
+                SettingsPeek.end()
+                onFinished?.invoke()
+            }
+        }
+    }
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     val change: (Float) -> Unit = { next ->
         if (default != null && next != value && kotlin.math.sign(next - default) != kotlin.math.sign(value - default))
@@ -3330,7 +3748,7 @@ private class DuetHome(val layer: androidx.compose.ui.graphics.layer.GraphicsLay
     }
     Column(Modifier.settingsFocus(label).padding(top = FolioSpace.COMPACT.dp, bottom = FolioSpace.HAIR.dp).onGloballyPositioned { bounds = it.boundsInWindow() }) {
         Row { Text(label, Modifier.weight(1f), fontSize = FolioType.BODY.sp); Text(valueLabel, fontSize = FolioType.BODY.sp, color = androidx.compose.ui.graphics.Color.White.copy(alpha = .6f)) }
-        IosSlider(value, change, valueRange = range, modifier = Modifier.semantics { contentDescription = label }, interactionSource = interaction) }
+        IosSlider(value, change, valueRange = range, modifier = Modifier.semantics { contentDescription = label }, interactionSource = interaction, onValueChangeFinished = onFinished) }
 }
 
 /** [title] is left out when the page already says it, so a page with one group doesn't repeat its own name. */
@@ -3467,26 +3885,146 @@ internal fun layoutSnapshotsShown(layoutHistory: Boolean, layoutDamaged: Boolean
 
 /** Settings › Wallpaper & Appearance › Glass: one style menu for most people, sliders to fine-tune. */
 @Composable private fun GlassCardSettings(state: LauncherState, model: LauncherModel) {
-    val presets = listOf("CLEAR" to .08f, "LIGHT" to .16f, "FROSTED" to .26f, "SOLID" to .55f)
-    val rail = state.statusStyle.railGlass
-    val current = presets.firstOrNull { (_, v) -> kotlin.math.abs(state.widgetGlass - v) < .005f && kotlin.math.abs(rail - v) < .005f }?.first ?: "CUSTOM"
     val solid = LocalSolidGlass.current
+    val previewConfig = remember(state.liquidRefractionEnabled, state.liquidAmount, state.glassToneMode, state.glassFinish) {
+        state.duolioGlassConfig(overLight = false)
+    }
+    val liquidSettings = remember(
+        state.glassToneMode,
+        state.blurAmount,
+        state.tintAmount,
+        state.liquidAmount,
+        state.gyroSpecularEnabled,
+    ) { state.duolioLiquidGlassSettings() }
     SettingsCard(stringResource(R.string.glass)) {
-        if (!solid) IosMenuRow(stringResource(R.string.style), listOf("CLEAR" to stringResource(R.string.clear), "LIGHT" to stringResource(R.string.light), "FROSTED" to stringResource(R.string.frosted), "SOLID" to stringResource(R.string.solid)) +
-            (if (current == "CUSTOM") listOf("CUSTOM" to stringResource(R.string.custom)) else emptyList()), current,
-            { key -> presets.firstOrNull { it.first == key }?.let { model.setGlassPreset(it.second) } }, tag = "glass-style")
-        if (!solid) {
-            CustomizationSlider(stringResource(R.string.widgets), "${(state.widgetGlass * 100).toInt()}%", state.widgetGlass, 0f..0.8f, onChange = model::setWidgetGlass)
-            CustomizationSlider(stringResource(R.string.side_rail), "${(rail * 100).toInt()}%", rail, 0f..0.8f) { model.setStatusStyle(state.statusStyle.copy(railGlass = it)) }
-            CustomizationSlider(stringResource(R.string.outline), if (state.glassOutline < .01f) stringResource(R.string.off) else "${(state.glassOutline * 100).toInt()}%", state.glassOutline, 0f..0.5f, onChange = model::setGlassOutline)
+        if (com.folioplus.fork.core.ForkFeatureFlags.SIDEBAR_CONTINUOUS_SCROLL_AND_CAPSULE) { // [FOLIO+]
+            val context = androidx.compose.ui.platform.LocalContext.current
+            val scope = rememberCoroutineScope()
+            val realWallpaperAccess = com.folioplus.fork.glass.rememberRealWallpaperAccess()
+            val opticalConfig = com.folioplus.fork.glass.LocalOpticalGlassConfig.current
+            val tintBase = if (state.tintedGlass && state.glassTintAmount > 0f) {
+                LocalWallpaperTone.current.primary?.let { androidx.compose.ui.graphics.Color(it) }
+            } else null
+            com.folioplus.fork.glass.LiquidGlassInteractivePreviewCard(
+                level = state.tintAmount,
+                tintColor = tintBase,
+                solid = solid,
+                opticalConfig = opticalConfig,
+                duolioConfig = previewConfig,
+                liquidSettings = liquidSettings,
+            )
+            if (state.systemWallpaper) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = FolioSpace.SMALL.dp)
+                        .clip(RoundedCornerShape(FolioRadius.ROW.dp))
+                        .clickable(enabled = !realWallpaperAccess) {
+                            scope.launch {
+                                val granted = com.folioplus.fork.glass.grantWallpaperAccessViaRoot(context)
+                                if (!granted) {
+                                    runCatching {
+                                        context.startActivity(wallpaperAccessIntent(context))
+                                    }
+                                }
+                            }
+                        }
+                        .padding(horizontal = FolioSpace.SMALL.dp, vertical = FolioSpace.SMALL.dp)
+                        .testTag("real-wallpaper-glass-status"),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = if (realWallpaperAccess) Icons.Rounded.Verified else Icons.Rounded.Wallpaper,
+                        contentDescription = null,
+                        tint = if (realWallpaperAccess) FolioColors.Green else LocalAccent.current.ink,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(FolioSpace.SMALL.dp))
+                    Text(
+                        text = stringResource(
+                            if (realWallpaperAccess) R.string.real_wallpaper_glass_active
+                            else R.string.enable_real_wallpaper_glass,
+                        ),
+                        color = if (realWallpaperAccess) FolioColors.Green else LocalAccent.current.ink,
+                        fontSize = FolioType.SUBHEAD.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (!realWallpaperAccess) {
+                    CardNote(stringResource(R.string.real_wallpaper_glass_note))
+                }
+            }
+            if (!solid) {
+                Text(
+                    stringResource(R.string.glass_tone_title),
+                    color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.72f),
+                    fontSize = FolioType.FOOTNOTE.sp,
+                    modifier = Modifier.padding(top = FolioSpace.SMALL.dp),
+                )
+                IosSegmented(
+                    options = listOf(
+                        com.folioplus.fork.glass.LiquidGlassToneMode.AUTO to stringResource(R.string.glass_tone_auto),
+                        com.folioplus.fork.glass.LiquidGlassToneMode.LIGHT to stringResource(R.string.glass_tone_light),
+                        com.folioplus.fork.glass.LiquidGlassToneMode.DARK to stringResource(R.string.glass_tone_dark),
+                    ),
+                    selected = state.glassToneMode,
+                    onSelect = model::setGlassToneMode,
+                    modifier = Modifier.padding(vertical = FolioSpace.TINY.dp),
+                    tag = "glass-tone-mode",
+                )
+                val blurDpLabel = stringResource(R.string.dp_value, (state.blurAmount * 24f).roundToInt())
+                CustomizationSlider(
+                    stringResource(R.string.glass_blur_slider),
+                    blurDpLabel,
+                    state.blurAmount,
+                    0f..1f,
+                    default = 0.25f,
+                    peek = true,
+                    onChange = model::setBlurAmount,
+                )
+                val tintPct = (state.tintAmount * 100f).roundToInt()
+                val tintDescriptor = when {
+                    state.tintAmount <= 0.12f -> stringResource(R.string.glass_tint_ultra_clear)
+                    state.tintAmount >= 0.72f -> stringResource(R.string.glass_tint_tinted)
+                    else -> null
+                }
+                val tintValueLabel = if (tintDescriptor != null) "$tintPct% · $tintDescriptor" else "$tintPct%"
+                CustomizationSlider(
+                    stringResource(R.string.glass_tint_slider),
+                    tintValueLabel,
+                    state.tintAmount,
+                    0f..1f,
+                    default = 0.28f,
+                    peek = true,
+                    onChange = model::setTintAmount,
+                )
+                CustomizationSlider(
+                    stringResource(R.string.glass_liquid_slider),
+                    "${(state.liquidAmount * 100f).roundToInt()}%",
+                    state.liquidAmount,
+                    0f..1f,
+                    default = 0.65f,
+                    peek = true,
+                    onChange = model::setLiquidAmount,
+                )
+                CardNote(stringResource(R.string.glass_liquid_sliders_note))
+                MenuDivider()
+                SettingsSwitch(
+                    stringResource(R.string.gyro_specular_rim),
+                    state.gyroSpecularEnabled,
+                    model::setGyroSpecularEnabled,
+                    "gyro-specular-rim-switch",
+                )
+                CardNote(stringResource(R.string.gyro_specular_rim_note))
+            }
         }
-        // Clear ↔ Tinted, like iOS: all the way left is clear glass, the middle is Folio's usual wallpaper tint.
-        val tint = if (state.tintedGlass) state.glassTint else 0f
-        CustomizationSlider(stringResource(R.string.wallpaper_tint), when { tint < .01f -> stringResource(R.string.clear); tint > .99f -> stringResource(R.string.tinted); else -> "${(tint * 100).toInt()}%" },
-            tint, 0f..1f, default = .5f, peek = true, onChange = model::setGlassTint)
-        CardNote(if (solid && !state.reduceTransparency) stringResource(R.string.glass_is_nearly_solid_because_android_s)
-            else if (solid) stringResource(R.string.glass_is_nearly_solid_turn_off_reduce_transparency)
-            else stringResource(R.string.frost_is_how_see_through_widgets_and_the))
+        if (solid) {
+            CardNote(
+                if (!state.reduceTransparency) stringResource(R.string.glass_is_nearly_solid_because_android_s)
+                else stringResource(R.string.glass_is_nearly_solid_turn_off_reduce_transparency),
+            )
+        }
     }
 }
 
@@ -3624,7 +4162,7 @@ internal fun layoutSnapshotsShown(layoutHistory: Boolean, layoutDamaged: Boolean
             Column(Modifier.weight(1f)) {
                 Text(stringResource(R.string.folio_version, installed), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 Text(when {
-                    !supported -> stringResource(R.string.folio_dev_a_test_build_it_updates_from_n)
+                    !supported -> stringResource(if (com.folioplus.fork.core.ForkConfig.DISABLE_UPSTREAM_SELF_UPDATE) R.string.fork_updates_disabled else R.string.folio_dev_a_test_build_it_updates_from_n) // [FOLIO+]
                     status == SoftwareUpdate.Status.Checking -> stringResource(R.string.checking_for_updates)
                     status == SoftwareUpdate.Status.UpToDate -> stringResource(R.string.folio_is_up_to_date) +
                         (betaNote?.let { "\n" + stringResource(it) } ?: "")
@@ -3950,6 +4488,74 @@ internal fun readCapped(input: java.io.InputStream, limit: Int): ByteArray? {
             }
             val cdRoot = stringResource(R.string.bridge_details_root_cd)
             CardAction(stringResource(R.string.bridge_details), Modifier.fillMaxWidth().semantics { contentDescription = cdRoot }.testTag("bridge-details-root"), onClick = { dialog = "details-root" })
+        }
+        if (com.folioplus.fork.core.ForkFeatureFlags.ROOT_SYSTEM_BRIDGE) { // [FOLIO+]
+            SettingsCard(stringResource(R.string.bridge_way_root)) {
+                val rootBridgeStatus by com.folioplus.fork.root.RootSystemBridge.engine.status.collectAsStateWithLifecycle()
+                val persistedRootStatus = remember(rootBridgeStatus, off) { com.folioplus.fork.root.RootSystemBridge.engine.persistedStatus(context) }
+                val rootBridgeReady = !off && !safe && (rootBridgeStatus == com.folioplus.fork.root.RootPrivilegeStatus.GRANTED ||
+                    (rootBridgeStatus == com.folioplus.fork.root.RootPrivilegeStatus.UNCHECKED && persistedRootStatus == com.folioplus.fork.root.RootPrivilegeStatus.GRANTED))
+                var verifyingRoot by remember { mutableStateOf(false) }
+                val rootVerifyScope = rememberCoroutineScope()
+                CardAction(
+                    stringResource(R.string.bridge_root_verify_actions),
+                    Modifier.fillMaxWidth().testTag("bridge-root-verify"),
+                    enabled = !off && !safe && !verifyingRoot,
+                    onClick = {
+                        verifyingRoot = true
+                        rootVerifyScope.launch {
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                com.folioplus.fork.root.RootSystemBridge.engine.probeSync(context)
+                            }
+                            states = read()
+                            verifyingRoot = false
+                        }
+                    },
+                )
+                CardNote(stringResource(if (rootBridgeReady) R.string.bridge_root_actions_active else R.string.bridge_root_actions_inactive))
+                CardNote(stringResource(R.string.bridge_root_verify_note))
+                var dnsHost by remember { mutableStateOf(com.folioplus.fork.root.RootSystemBridge.loadCustomPrivateDnsHost(context)) }
+                Text(
+                    stringResource(R.string.bridge_private_dns_host),
+                    fontSize = FolioType.FOOTNOTE.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = FolioSpace.SMALL.dp),
+                )
+                androidx.compose.foundation.text.BasicTextField(
+                    value = dnsHost,
+                    onValueChange = { next ->
+                        val trimmed = next.take(120)
+                        dnsHost = trimmed
+                        com.folioplus.fork.root.RootSystemBridge.saveCustomPrivateDnsHost(context, trimmed)
+                    },
+                    modifier = Modifier
+                        .padding(vertical = FolioSpace.SNUG.dp)
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(FolioRadius.CONTROL.dp))
+                        .background(androidx.compose.ui.graphics.Color.White.copy(alpha = .1f))
+                        .padding(horizontal = FolioSpace.COMPACT.dp, vertical = FolioSpace.MEDIUM.dp)
+                        .testTag("bridge-private-dns-host"),
+                    singleLine = true,
+                    textStyle = androidx.compose.ui.text.TextStyle(color = androidx.compose.ui.graphics.Color.White, fontSize = FolioType.SUBHEAD.sp),
+                    cursorBrush = androidx.compose.ui.graphics.SolidColor(androidx.compose.ui.graphics.Color.White),
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                        keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri,
+                        imeAction = androidx.compose.ui.text.input.ImeAction.Done,
+                    ),
+                    decorationBox = { inner ->
+                        Box {
+                            if (dnsHost.isEmpty()) {
+                                Text(
+                                    com.folioplus.fork.root.RootCommandBuilder.DEFAULT_PRIVATE_DNS_HOST,
+                                    color = androidx.compose.ui.graphics.Color.White.copy(alpha = .35f),
+                                    fontSize = FolioType.SUBHEAD.sp,
+                                )
+                            }
+                            inner()
+                        }
+                    },
+                )
+            }
         }
         if (airPodsOpen) AirPodsBridgeCard(off, safe, rootState)
         SettingsCard(stringResource(R.string.bridge_grant_title)) {

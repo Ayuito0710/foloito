@@ -21,6 +21,8 @@ import android.os.UserManager
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import com.styropyr0.prismal.sources.prismalGlassLayer
+import com.styropyr0.prismal.sources.rememberPrismalGlassLayer
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -195,14 +197,16 @@ class MainActivity : ComponentActivity() {
                     androidx.compose.material3.Text(getString(R.string.restart_normally)) } },
                 dismissButton = { androidx.compose.material3.TextButton(onClick = { safeAcknowledged.value = true }) {
                     androidx.compose.material3.Text(getString(R.string.continue_in_safe_mode)) } })
-            // After a crash or a freeze, offer to report it once, on the next launch. Safe Mode already has its own
-            // alert for repeated crashes, so this waits until that one is answered rather than stacking on top of it.
+            val isDebuggable = (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+            // Release builds never perform startup crash-report disk scans or show report prompts (#Step 5 Pillar 3).
             val unreported = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<java.io.File?>(null) }
-            androidx.compose.runtime.LaunchedEffect(Unit) {
-                unreported.value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Diagnostics.unaskedFailure(this@MainActivity) }
+            androidx.compose.runtime.LaunchedEffect(isDebuggable) {
+                if (isDebuggable) {
+                    unreported.value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Diagnostics.unaskedFailure(this@MainActivity) }
+                }
             }
             val reportScope = androidx.compose.runtime.rememberCoroutineScope()
-            if (unreported.value != null && (!safeMode.value || safeAcknowledged.value)) AlertDialog(
+            if (isDebuggable && unreported.value != null && (!safeMode.value || safeAcknowledged.value)) AlertDialog(
                 onDismissRequest = { unreported.value?.let { Diagnostics.markAsked(this@MainActivity, it) }; unreported.value = null },
                 title = { androidx.compose.material3.Text(stringResource(R.string.folio_closed_unexpectedly)) },
                 text = { androidx.compose.material3.Text(stringResource(R.string.send_a_report_to_help_fix_it)) },
@@ -218,33 +222,34 @@ class MainActivity : ComponentActivity() {
                     unreported.value?.let { Diagnostics.markAsked(this@MainActivity, it) }; unreported.value = null
                 }) { androidx.compose.material3.Text(stringResource(R.string.not_now)) } })
             val deviceStatus = ScreenshotMode.status(status.state.collectAsStateWithLifecycle().value, ScreenshotMode.on.collectAsStateWithLifecycle().value)
-            // Folio shows its own status in the rail, so hide Android's status bar on Home (it
-            // stays in apps, and a swipe from the very top edge reveals it briefly).
-            androidx.compose.runtime.LaunchedEffect(state.verticalStatus) {
-                androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
-                    systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                    if (state.verticalStatus) hide(androidx.core.view.WindowInsetsCompat.Type.statusBars())
-                    else show(androidx.core.view.WindowInsetsCompat.Type.statusBars())
-                }
+            val triggerVersion by com.folioplus.fork.overlay.TopTriggerStore.version.collectAsStateWithLifecycle() // [FOLIO+]
+            val draggingTriggerGuide by com.folioplus.fork.overlay.TopTriggerStore.draggingGuide.collectAsStateWithLifecycle()
+            val triggerConfig = androidx.compose.runtime.remember(triggerVersion) { com.folioplus.fork.overlay.TopTriggerStore.load(this@MainActivity) }
+            val caffeineState by com.folioplus.fork.controlcenter.CaffeineController.state.collectAsStateWithLifecycle()
+            androidx.compose.runtime.LaunchedEffect(caffeineState.active) { // [FOLIO+]
+                if (caffeineState.active) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+            // Folio shows its own status in the rail, so hide Android's status bar on Home (hardened against AOSP transient leaks).
+            androidx.compose.runtime.LaunchedEffect(state.verticalStatus, triggerConfig.forceHideStatusBar) { // [FOLIO+]
+                com.folioplus.fork.overlay.HomeStatusBarEnforcer.apply(
+                    this@MainActivity,
+                    com.folioplus.fork.overlay.HomeStatusBarEnforcer.shouldHideStatusBar(
+                        state.verticalStatus,
+                        triggerConfig.forceHideStatusBar,
+                        isFinishing || isDestroyed,
+                        shadeSetupDialog?.isShowing == true || LauncherSheets.isOpen(this@MainActivity) || LauncherPages.isOpen(this@MainActivity),
+                    ),
+                )
             }
             val overlayOpen = topPanel.value != null || spotlightVisible.value || LauncherSheets.isOpen(this@MainActivity) ||
                 // Only a Lock Cover that's actually drawn blurs Home (turning the setting off mid-way must not leave a blur).
                 (lockCoverVisible.value && state.lockCover)
             MotionSpeed.current = state.motionSpeed
-            // The trail for bug reports: what was open, and a heartbeat while Home is showing.
-            val overlayName = listOfNotNull(topPanel.value?.name, getString(R.string.spotlight).takeIf { spotlightVisible.value },
-                "sheet".takeIf { LauncherSheets.isOpen(this@MainActivity) }, getString(R.string.lock_cover).takeIf { lockCoverVisible.value && state.lockCover })
-                .joinToString(" + ").ifEmpty { null }
-            androidx.compose.runtime.LaunchedEffect(overlayName) { Diagnostics.event(overlayName?.let { "Open: $it" } ?: getString(R.string.nothing_open_over_home)) }
-            val regular = androidx.compose.ui.platform.LocalConfiguration.current.fitsRegularHomeLayout()
-            androidx.compose.runtime.LaunchedEffect(regular) { Diagnostics.event(if (regular) getString(R.string.unfolded_layout) else getString(R.string.folded_layout)) }
-            androidx.compose.runtime.LaunchedEffect(Unit) {
-                lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
-                    while (true) { kotlinx.coroutines.delay(30_000); Diagnostics.checkpoint(this@MainActivity, visible = true) }
-                }
-            }
             val overlayProgress by rememberSettlingProgress(if (overlayOpen) 1f else 0f,
                 MotionSpeed.spring(.86f, androidx.compose.animation.core.Spring.StiffnessMediumLow))
+            val spotlightDepthProgress by rememberSettlingProgress(if (spotlightVisible.value) 1f else 0f,
+                MotionSpeed.spring(.86f, androidx.compose.animation.core.Spring.StiffnessMediumLow)) // [FOLIO+]
             // Something of Folio's own is over Home, or still fading off it; the clock ink sample must not look at that.
             val overlayOpenNow by androidx.compose.runtime.rememberUpdatedState(overlayOpen)
             val homeCovered by androidx.compose.runtime.remember {
@@ -257,9 +262,6 @@ class MainActivity : ComponentActivity() {
             val backdropBlur = androidx.compose.runtime.remember(backdropBlurPx) {
                 androidx.compose.ui.graphics.BlurEffect(backdropBlurPx, backdropBlurPx, androidx.compose.ui.graphics.TileMode.Clamp)
             }
-            // Behind Notification Center and Control Center the blur is one picture: Home is captured once when the panel opens, blurred once off
-            // the main thread and faded in, instead of blurring Home's live layer on every frame of the open and the close (PNL-8). Spotlight and
-            // the sheets keep the live blur. If the picture cannot be made, the live blur is used for that panel.
             val homeLayer = androidx.compose.ui.graphics.rememberGraphicsLayer()
             val smallLayer = androidx.compose.ui.graphics.rememberGraphicsLayer()
             val folderBlurLayer = androidx.compose.ui.graphics.rememberGraphicsLayer()
@@ -270,19 +272,16 @@ class MainActivity : ComponentActivity() {
             val panelBackdrop = panelBackdropHolder.image
             var panelSnapshotFailed by androidx.compose.runtime.remember { mutableStateOf(false) }
             val panelOpen = topPanel.value != null
-            // A picture is on its way (the same early exits as the capture below), so the panel shows frosted glass until it arrives.
+            val peekingNow = SettingsPeek.active
             val panelStandIn = (panelOpen || panelSession) && panelBackdrop == null && !panelSnapshotFailed && !SafeMode.active &&
                 !(state.systemWallpaper && this@MainActivity.showsWallpaper) &&
-                panelBackdropSnapshotWanted(backdropBlurPx, LauncherPages.isOpen(this@MainActivity), SettingsPeek.value != null, SafeMode.active)
+                panelBackdropSnapshotWanted(backdropBlurPx, LauncherPages.isOpen(this@MainActivity), peekingNow, SafeMode.active)
             androidx.compose.runtime.LaunchedEffect(panelOpen) {
                 if (!panelOpen) return@LaunchedEffect
                 panelSession = true; panelSnapshotFailed = false
-                // With Android's own wallpaper showing through, Home's layer is transparent around its icons and text: a picture of it would
-                // let the sharp Home show through, so that case keeps the live blur.
                 if (state.systemWallpaper && this@MainActivity.showsWallpaper) { panelSnapshotFailed = true; return@LaunchedEffect }
-                // Safe Mode takes no pictures at all: the live blur stands in, as when a picture cannot be made.
                 if (SafeMode.active) { panelSnapshotFailed = true; return@LaunchedEffect }
-                if (!panelBackdropSnapshotWanted(backdropBlurPx, LauncherPages.isOpen(this@MainActivity), SettingsPeek.value != null, SafeMode.active)) return@LaunchedEffect
+                if (!panelBackdropSnapshotWanted(backdropBlurPx, LauncherPages.isOpen(this@MainActivity), SettingsPeek.active, SafeMode.active)) return@LaunchedEffect
                 try {
                     // Shrunk on the GPU to a quarter first, so reading the picture back costs a sixteenth of the pixels and never holds up a frame.
                     val full = homeLayer.size
@@ -358,15 +357,84 @@ class MainActivity : ComponentActivity() {
             if (clearsBadgesWhenOpened) androidx.compose.runtime.LaunchedEffect(postedBadges) { model.trimBadgesSeen(postedBadges) }
             androidx.compose.runtime.SideEffect { latestNotifications = notificationItems }
             val wallpaperTone = rememberWallpaperTone(state.systemWallpaper, LocalDuoPalette.current.dark)
+            val wallpaperLuminance = rememberSystemWallpaperLuminance(state.systemWallpaper, wallpaperTone)
+            val duolioLiquidSettings = androidx.compose.runtime.remember(
+                state.glassToneMode,
+                state.blurAmount,
+                state.tintAmount,
+                state.liquidAmount,
+                state.gyroSpecularEnabled,
+            ) { state.duolioLiquidGlassSettings() }
+            val duolioLiquidSettingsState = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(duolioLiquidSettings) }
+            duolioLiquidSettingsState.value = duolioLiquidSettings
+            val duolioLiquidSettingsProvider = androidx.compose.runtime.remember { { duolioLiquidSettingsState.value } }
+            val cfgForLuminance = androidx.compose.ui.platform.LocalConfiguration.current
+            val bgRevForLuminance = LauncherBackgroundCache.revision.intValue
+            val wallpaperLuminanceGrid by androidx.compose.runtime.produceState<com.folioplus.fork.glass.WallpaperLuminanceGrid?>(
+                null,
+                state.systemWallpaper,
+                bgRevForLuminance,
+                cfgForLuminance.screenWidthDp,
+                cfgForLuminance.screenHeightDp,
+            ) {
+                if (state.systemWallpaper) {
+                    value = null
+                } else {
+                    val bmp = LauncherBackgroundCache.bitmap
+                    val dm = resources.displayMetrics
+                    value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                        com.folioplus.fork.glass.WallpaperLuminanceGrid.fromBitmap(bmp, dm.widthPixels, dm.heightPixels)
+                    }
+                }
+            } // [FOLIO+]
+            val systemWallpaperLuminanceGrid = androidx.compose.runtime.remember {
+                androidx.compose.runtime.mutableStateOf<com.folioplus.fork.glass.WallpaperLuminanceGrid?>(null)
+            }
+            val effectiveLuminanceGrid = if (state.systemWallpaper) systemWallpaperLuminanceGrid.value else wallpaperLuminanceGrid // [FOLIO+]
+            val opticalGlassConfig = androidx.compose.runtime.remember(
+                state.glassTransparency,
+                state.glassBlur,
+                state.glassRefraction,
+                state.glassColorSharpness,
+                state.glassSpecularGloss,
+                state.glassTone,
+            ) { state.opticalGlassConfig() } // [FOLIO+]
+            val glassTintBase = if (state.tintedGlass && state.glassTintAmount > 0f) wallpaperTone.primary?.let { androidx.compose.ui.graphics.Color(it) } else null // [FOLIO+]
+            val liquidGlassLook = androidx.compose.runtime.remember(state.liquidGlassLevel, wallpaperTone.prefersDarkText, solidGlass, glassTintBase, state.glassOutline) {
+                com.folioplus.fork.glass.LiquidGlassLook.resolve(
+                    level = state.liquidGlassLevel,
+                    onLight = wallpaperTone.prefersDarkText,
+                    solid = solidGlass,
+                    baseTintColor = glassTintBase,
+                    outlineAlphaOverride = if (!solidGlass && kotlin.math.abs(state.glassOutline - .16f) > .005f) state.glassOutline else null,
+                )
+            }
             // Re-read on every resume so turning Remove animations on/off applies without restarting.
             val reduceMotionState = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(reduceMotionEnabled(this@MainActivity)) }
             androidx.lifecycle.compose.LifecycleResumeEffect(Unit) { reduceMotionState.value = reduceMotionEnabled(this@MainActivity); onPauseOrDispose { } }
             // Folio's own Reduce Motion, or Android's Remove animations: the same flag to every screen.
             val reduceMotion = reduceMotionState.value || state.reduceMotion
+            val glassTiltProvider = com.folioplus.fork.glass.rememberGlassTiltAngleProvider( // [FOLIO+]
+                enabled = state.glassSpecularTilt && !solidGlass,
+                reduceMotion = reduceMotion,
+            )
+            val resolvedGlassTone = com.folioplus.fork.glass.rememberResolvedLiquidGlassPalette( // [FOLIO+]
+                mode = state.glassToneMode,
+                reduceMotion = reduceMotion,
+            )
             val iconTint = if (state.iconTintFromWallpaper) wallpaperIconTint(wallpaperTone)?.toLong()?.and(0xFFFFFFFFL) ?: state.iconTint else state.iconTint
             androidx.compose.runtime.CompositionLocalProvider(
                 LocalWallpaperTone provides wallpaperTone,
+                LocalWallpaperLuminance provides wallpaperLuminance,
                 LocalGlassLook provides GlassLook(state.widgetGlass, state.glassOutline),
+                com.folioplus.fork.glass.LocalLiquidGlassLook provides liquidGlassLook, // [FOLIO+]
+                com.folioplus.fork.glass.LocalOpticalGlassConfig provides opticalGlassConfig, // [FOLIO+]
+                com.folioplus.fork.glass.LocalLiquidGlassTone provides resolvedGlassTone, // [FOLIO+]
+                LocalDuolioGlassConfig provides state.duolioGlassConfig(overLight = wallpaperTone.prefersDarkText), // [FOLIO+]
+                LocalDuolioLiquidGlassSettings provides duolioLiquidSettings,
+                LocalDuolioLiquidGlassSettingsProvider provides duolioLiquidSettingsProvider,
+                com.folioplus.fork.glass.LocalWallpaperLuminanceGrid provides effectiveLuminanceGrid, // [FOLIO+]
+                com.folioplus.fork.glass.LocalGlassLightAngleProvider provides glassTiltProvider, // [FOLIO+]
                 LocalSolidGlass provides solidGlass,
                 LocalFolderLook provides FolderLook(state.folderColumns, state.folderBackground),
                 LocalLabelSize provides state.labelSize,
@@ -395,22 +463,57 @@ class MainActivity : ComponentActivity() {
                     state.foldSnapshot && !reduceMotion, state.haptics,
                     if (reduceMotion) com.mccal.folio.duet.DuetStyles.reducedMotion(state.duet.resolved()) else state.duet.resolved(), state.duet.plays,
                     reduceMotion = reduceMotion) {
-                // The launcher blurs behind every overlay with the same spring the overlay uses.
+                // The launcher blurs behind overlays, in-window Context Menu (max 10dp synchronized <= 135ms), or smooth peek release.
+                val peekBlurClear by androidx.compose.animation.core.animateFloatAsState(
+                    targetValue = if (SettingsPeek.active) 0f else 1f,
+                    animationSpec = if (reduceMotion) androidx.compose.animation.core.snap()
+                    else androidx.compose.animation.core.tween(160, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+                    label = "peek blur clear", // english-only
+                )
+                // Drive SurfaceFlinger hardware wallpaper blur for hold Context Menu & Spotlight when systemWallpaper is active.
+                val menuBlurNow = if (!LauncherPages.isOpen(this@MainActivity) && !SettingsPeek.active) MenuBlur.level(this@MainActivity) else 0f
+                val spotlightHwBlurPx = if (!LauncherPages.isOpen(this@MainActivity) && !SettingsPeek.active && overlayOpen && overlayProgress > 0.02f) {
+                    kotlin.math.round(overlayProgress * 40f).toInt()
+                } else 0
+                val activeHwBlurPx = when {
+                    menuBlurNow > 0.01f -> kotlin.math.round(menuBlurNow * 36f).toInt()
+                    spotlightHwBlurPx > 0 -> spotlightHwBlurPx
+                    else -> 0
+                }
+                val prevHwBlurPx = androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(-1) }
+                androidx.compose.runtime.LaunchedEffect(activeHwBlurPx, state.systemWallpaper) {
+                    if (!state.systemWallpaper) {
+                        if (prevHwBlurPx.intValue > 0) {
+                            prevHwBlurPx.intValue = 0
+                            com.folioplus.fork.glass.applyWindowBackgroundBlur(this@MainActivity.window, 0)
+                        }
+                        return@LaunchedEffect
+                    }
+                    if (activeHwBlurPx > 0) {
+                        prevHwBlurPx.intValue = activeHwBlurPx
+                        com.folioplus.fork.glass.applyWindowBackgroundBlur(this@MainActivity.window, activeHwBlurPx)
+                    } else if (prevHwBlurPx.intValue > 0) {
+                        prevHwBlurPx.intValue = 0
+                        com.folioplus.fork.glass.applyWindowBackgroundBlur(this@MainActivity.window, 0)
+                    }
+                }
+                val mainPrismalSceneLayer = rememberPrismalGlassLayer()
                 androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize()
+                    .prismalGlassLayer(mainPrismalSceneLayer)
                     .graphicsLayer {
                     val p = overlayProgress
-                    // Fixed radius while any overlay is showing: a constant blur is cached by the RenderThread,
-                    // whereas animating the radius re-blurred the whole Home every frame (~14ms of GPU per
-                    // frame). The overlay's scrim fades in over it, which hides the switch.
-                    renderEffect = if (p > .02f && backdropBlurPx >= 2f && !LauncherPages.isOpen(this@MainActivity) && SettingsPeek.value == null &&
+                    renderEffect = if (p > .02f && backdropBlurPx >= 2f && !LauncherPages.isOpen(this@MainActivity) && !SettingsPeek.active &&
                         (!panelSession || panelSnapshotFailed)) backdropBlur else null
                 }
-                    // Home is recorded into a layer of its own so a panel can take its picture; the effect above sits outside it.
                     .then(if (backdropBlurPx >= 2f) androidx.compose.ui.Modifier.drawWithContent {
                         homeLayer.record { this@drawWithContent.drawContent() }
-                        // An open folder fades Home's blurred copy in over the sharp one with its own opening (FolderBlur), instead of waiting for the overlay spring.
-                        val folderBlur = if (LauncherPages.isOpen(this@MainActivity) || SettingsPeek.value != null) 0f else FolderBlur.level(this@MainActivity)
-                        if (folderBlur > 0f) drawFolderBlur(homeLayer, folderBlurLayer, backdropBlur, folderBlur) else drawLayer(homeLayer)
+                        val pagesClosed = !LauncherPages.isOpen(this@MainActivity) && !SettingsPeek.active
+                        val peekFadeBlur = if (overlayOpen && !LauncherPages.isOpen(this@MainActivity) && peekBlurClear in 0.02f..0.98f &&
+                            (!panelSession || panelSnapshotFailed)) peekBlurClear else 0f
+                        when {
+                            peekFadeBlur > 0.02f -> drawFolderBlur(homeLayer, folderBlurLayer, backdropBlur, peekFadeBlur)
+                            else -> drawLayer(homeLayer)
+                        }
                     } else androidx.compose.ui.Modifier)) {
                 LauncherScreen(state, model, widgets, homeRequests.intValue, homeFromFront = homeFromFront.value,
                     onLaunch = { launchApp(it) }, onMakeDefault = ::makeDefault, onAppInfo = ::appInfo,
@@ -425,7 +528,10 @@ class MainActivity : ComponentActivity() {
                     onAppearanceClear = { cancelAppearanceLocation(); appearance.clearLocation(systemDark()) },
                     showFirstRun = showFirstRun.value,
                     onFinishFirstRun = ::finishFirstRun,
-                    onShadeSetup = ::showShadeSetup, onShowWelcome = { SetupReplay.active = true; showFirstRun.value = true }, onShowWhatsNew = { whatsNewRequested.value = true })
+                    onShadeSetup = ::showShadeSetup, onShowWelcome = { SetupReplay.active = true; showFirstRun.value = true }, onShowWhatsNew = { whatsNewRequested.value = true },
+                    depthProgress = { spotlightDepthProgress },
+                    skipBackdropRecord = { homeCovered },
+                    onSystemWallpaperLuminanceGrid = { systemWallpaperLuminanceGrid.value = it })
                 }
                 // StandBy's ways in (Settings › Fold & Displays): half-open as before, and behind the 0.6.8 gate,
                 // charging on its side and a tent on the cover.
@@ -487,27 +593,52 @@ class MainActivity : ComponentActivity() {
                     ?.takeUnless { state.railActivities && state.verticalStatus && !overlayOpen }, state.islandEventsOff + "BLUETOOTH") {
                     IslandListenerService.open(this@MainActivity, it)
                 }
-                androidx.compose.runtime.CompositionLocalProvider(LocalShadeBackdropImage provides panelBackdrop, LocalShadeBackdropPending provides panelStandIn) {
+                androidx.compose.runtime.CompositionLocalProvider(
+                    LocalShadeBackdropImage provides panelBackdrop,
+                    LocalShadeBackdropPending provides panelStandIn,
+                    LocalPrismalSceneBackdrop provides mainPrismalSceneLayer,
+                    LocalDuolioGlassConfig provides state.duolioGlassConfig(overLight = LocalWallpaperTone.current.prefersDarkText),
+                    LocalDuolioLiquidGlassSettings provides duolioLiquidSettings,
+                    LocalDuolioLiquidGlassSettingsProvider provides duolioLiquidSettingsProvider,
+                    LocalWallpaperLuminance provides wallpaperLuminance,
+                ) {
                 TopPanels(topPanel.value, { OverlayBack.shown(overlayProgress, OverlayBack.swipe.value) }, deviceStatus, onClose = { topPanel.value = null },
                     onSystemPanel = { openAndroidShade(it) }, showClock = state.notificationClock, grouped = state.groupNotifications, sections = state.notificationSections,
                     ccControls = state.ccControls, onCcControls = model::setCcControls, ccLayout = state.ccLayout, onCcLayout = model::setCcLayout,
                     ccSize = state.ccSize, ccCentered = state.ccCentered, ccLeft = state.ccLeft, ncLayout = state.ncLayout, ccLook = state.ccLook, ccOptions = state.ccOptions,
                     focusModes = state.focusModes, activeFocus = state.activeFocus, onFocus = model::setFocus,
                     onSwitchPanel = { topPanel.value = it })
-                }
                 SpotlightOverlay(spotlightVisible.value, { OverlayBack.shown(overlayProgress, OverlayBack.swipe.value) }, state, onClose = { spotlightVisible.value = false },
                     onLaunch = { launchApp(it) },
-                    // A Folio setting found in Spotlight: Settings opens on its page and scrolls to the row, as a result in Settings search does.
+                    // A Duolio setting found in Spotlight: Settings opens on its page and scrolls to the row, as a result in Settings search does.
                     onOpenFolioSetting = { page, row -> SettingsFocus.label = row; SettingsLink.page = page; settingsRequests.intValue++ },
                     onAddToHome = { app ->
                         // Stays open, so more can be added; the row turns into "On Home" by itself.
                         model.setPinned(app.id, true)
                         IslandEvents.notice(this@MainActivity, getString(R.string.added_to_home, app.label), app.icon)
                     })
+                }
                 // Last, so the corners sit above everything in Home's window.
                 if (state.roundedCorners) RoundedScreenCorners(state.cornerRadius.dp)
+                if (com.folioplus.fork.core.ForkFeatureFlags.TOP_TRIGGER_CUSTOM_ZONE && (triggerConfig.showPreviewGuide || draggingTriggerGuide) && !LauncherPages.isOpen(this@MainActivity)) { // [FOLIO+]
+                    com.folioplus.fork.overlay.TopTriggerBoundaryGuideOverlay(triggerConfig)
+                }
             } } }
         }
+        com.folioplus.fork.overlay.HomeStatusBarEnforcer.installInsetsReassert( // [FOLIO+]
+            decorView = window.decorView,
+            shouldHide = {
+                val cfg = com.folioplus.fork.overlay.TopTriggerStore.load(this)
+                com.folioplus.fork.overlay.HomeStatusBarEnforcer.shouldHideStatusBar(
+                    model.state.value.verticalStatus,
+                    cfg.forceHideStatusBar,
+                    isFinishing || isDestroyed,
+                    shadeSetupDialog?.isShowing == true || LauncherSheets.isOpen(this) || LauncherPages.isOpen(this),
+                )
+            },
+            hasWindowFocus = { hasWindowFocus() },
+            onReassert = { setStatusMode(model.state.value.verticalStatus) },
+        )
         FoldRenderExperiment.attach(this)
         // Reassert the token after recreation (and after process restoration, where the
         // in-memory owner set is empty) before any external UI can uncover Discover.
@@ -560,18 +691,26 @@ class MainActivity : ComponentActivity() {
         super.onPause()
         FolioForeground.pausedAt = android.os.SystemClock.uptimeMillis()
         FolioForeground.visible.value = false
-        Diagnostics.event(getString(R.string.home_hidden))
-        Diagnostics.checkpoint(this, visible = false)
+        if ((applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+            Diagnostics.event(getString(R.string.home_hidden))
+            Diagnostics.checkpoint(this, visible = false)
+        }
     }
     override fun onResume() {
         super.onResume()
         stoppedSinceHome = false
-        SoftwareUpdate.afterUpdate(this)
-        SoftwareUpdate.startCheckIfDue(this)
+        setStatusMode(model.state.value.verticalStatus) // [FOLIO+]
+        window.decorView.post { setStatusMode(model.state.value.verticalStatus) }
+        if (SoftwareUpdate.supported(this)) {
+            SoftwareUpdate.afterUpdate(this)
+            SoftwareUpdate.startCheckIfDue(this)
+        }
         FolioForeground.visible.value = true
-        Diagnostics.event("Home shown (${Diagnostics.screenSummary(this).substringBefore(',')})")
+        if ((applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+            Diagnostics.event("Home shown (${Diagnostics.screenSummary(this).substringBefore(',')})")
+            Diagnostics.checkpoint(this, visible = true)
+        }
         widgets.refreshReport()
-        Diagnostics.checkpoint(this, visible = true)
         FolioActions.home = java.lang.ref.WeakReference(this)
         model.syncFocus()
         // Unlock arrived just before Home resumed: show the cover now.
@@ -977,9 +1116,16 @@ class MainActivity : ComponentActivity() {
 
     private fun setStatusMode(vertical: Boolean) {
         LiveDiscover.host.get()?.statusMode(vertical)
-        val controller = WindowCompat.getInsetsController(window, window.decorView)
-        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        if (vertical) controller.hide(WindowInsetsCompat.Type.statusBars()) else controller.show(WindowInsetsCompat.Type.statusBars())
+        val forceHide = if (com.folioplus.fork.core.ForkFeatureFlags.TOP_TRIGGER_CUSTOM_ZONE) { // [FOLIO+]
+            com.folioplus.fork.overlay.TopTriggerStore.load(this).forceHideStatusBar
+        } else false
+        val hide = com.folioplus.fork.overlay.HomeStatusBarEnforcer.shouldHideStatusBar(
+            verticalStatus = vertical,
+            forceHideAlways = forceHide,
+            isFinishingOrDestroyed = isFinishing || isDestroyed,
+            modalDialogOpen = shadeSetupDialog?.isShowing == true || LauncherSheets.isOpen(this) || LauncherPages.isOpen(this),
+        )
+        com.folioplus.fork.overlay.HomeStatusBarEnforcer.apply(this, hide)
     }
 
     private fun previewWallpaper() {

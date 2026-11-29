@@ -64,7 +64,8 @@ internal object LayoutHistory {
     private fun idList(a: JSONArray?) = if (a == null) emptyList() else List(a.length()) { a.optString(it).takeIf { s -> !a.isNull(it) && s.isNotBlank() } }
 
     fun encodeLayout(l: HomeLayout): JSONObject = JSONObject().put("pageCells", HOME_CELLS)
-        .put("slots", ids(l.slots)).put("leadingSlots", ids(l.leadingSlots)).put("dock", ids(l.dock)).put("minPages", l.minPages)
+        .put("slots", ids(l.slots)).put("leadingSlots", ids(l.leadingSlots)).put("dock", ids(l.dock.take(MAX_DOCK_SLOTS))).put("minPages", l.minPages) // [FOLIO+]
+        .also { o -> com.folioplus.fork.dock.SideBarScrollMath.encodeBackupDockExtra(l.dock)?.let { o.put(com.folioplus.fork.dock.DOCK_EXTRA_BACKUP_KEY, it) } }
         .put("widgets", JSONArray().also { a -> l.widgetPlacements.forEach { w ->
             a.put(JSONObject().put("slot", w.slot).put("id", w.id).put("page", w.page).put("column", w.column).put("row", w.row)
                 .put("spanX", w.spanX).put("spanY", w.spanY)
@@ -81,7 +82,9 @@ internal object LayoutHistory {
         val legacy = o.optInt("pageCells", LEGACY_HOME_CELLS) == LEGACY_HOME_CELLS
         return HomeLayout(
             slots = idList(o.optJSONArray("slots")).let { if (legacy) migrateLegacyHomeSlots(it) else it },
-            dock = idList(o.optJSONArray("dock")).let { d -> List(d.size.coerceIn(MIN_DOCK_SLOTS, MAX_DOCK_SLOTS)) { d.getOrNull(it) } },
+            dock = (idList(o.optJSONArray("dock")) + com.folioplus.fork.dock.SideBarScrollMath.decodeBackupDockExtra(o)).let { d -> // [FOLIO+]
+                List(d.size.coerceIn(MIN_DOCK_SLOTS, com.folioplus.fork.dock.MAX_SCROLLABLE_DOCK_SLOTS)) { d.getOrNull(it) }
+            },
             widgetPlacements = objects("widgets") { w -> WidgetPlacement(w.getInt("slot"), w.getInt("id"), w.getInt("page"), w.getInt("column"),
                 w.getInt("row"), w.getInt("spanX"), w.getInt("spanY"),
                 w.optDouble("offsetX", 0.0).toFloat().takeIf { it.isFinite() }?.coerceIn(-MAX_WIDGET_OFFSET, MAX_WIDGET_OFFSET) ?: 0f,

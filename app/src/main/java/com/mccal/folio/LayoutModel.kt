@@ -114,6 +114,8 @@ const val DEFAULT_COLUMN_GAP = 16f
 const val MIN_LABELED_COLUMN = 64f
 /** Rows picked by hand (Rows › 5, 6 or 7) shrink icons to fit, but never below this, so labels stay readable. */
 const val MIN_ROWS_ICON = 48f
+/** Dense home rows (Rows › 8, 9, 10) allow slightly smaller icons and compact spacing to fit cleanly without clipping. */
+const val MIN_DENSE_ROW_ICON = 38f
 /** The smallest widget row, and the smallest icon Home shrinks to before it gives up and last-resorts to [LAST_RESORT_ICON]. */
 const val MIN_WIDGET_HEIGHT = 88f
 const val MIN_ROW_ICON = 40f
@@ -374,14 +376,18 @@ fun railControlsReserve(count: Int, homeIconSize: Float): Float {
 const val MIN_DOCK_SLOTS = 4
 const val STANDARD_DOCK_SLOTS = 6
 const val MAX_DOCK_SLOTS = 9
+/** Expanded logical capacity when vertical Side Bar Scrollable Dock is enabled (#Step 4 Track 2). */
+const val SCROLLABLE_DOCK_MAX_SLOTS = 20
 
 /**
  * How many places the dock may have in a window [heightDp] tall: what the Side Bar can stack under the status rail and above
  * the page controls (about 250 dp together, and 16 dp of padding) at one dock app's pitch (its icon and 8 dp, never under the 48 dp a place needs), never fewer than [STANDARD_DOCK_SLOTS] so no window
  * loses what it had, never more than [MAX_DOCK_SLOTS]. A 780 dp window takes nine, a 740 dp one eight, a 700 dp one seven.
+ * When [scrollable] is true on the vertical Side Bar, capacity expands safely to [SCROLLABLE_DOCK_MAX_SLOTS].
  */
-fun dockCapacity(heightDp: Float, homeIconSize: Float, dockSize: Float = 1f): Int =
-    ((heightDp - 266f) / (dockIconSize(homeIconSize) * dockSize + 8f).coerceAtLeast(STANDARD_DOCK_PITCH)).toInt().coerceIn(STANDARD_DOCK_SLOTS, MAX_DOCK_SLOTS)
+fun dockCapacity(heightDp: Float, homeIconSize: Float, dockSize: Float = 1f, scrollable: Boolean = false): Int =
+    if (scrollable) SCROLLABLE_DOCK_MAX_SLOTS
+    else ((heightDp - 266f) / (dockIconSize(homeIconSize) * dockSize + 8f).coerceAtLeast(STANDARD_DOCK_PITCH)).toInt().coerceIn(STANDARD_DOCK_SLOTS, MAX_DOCK_SLOTS)
 
 fun homeGeometry(width: Float, height: Float, preset: LayoutPreset, labels: Boolean, statusHeight: Float = 0f, labelHeight: Float = 20f, inLibrary: Boolean = false, homeBottomSpace: Float = 44f,
     /** How many round controls (search, back to Home) sit at the bottom of the rail on the page shown now: 0, 1 or 2. */
@@ -480,10 +486,14 @@ fun homeGeometry(width: Float, height: Float, preset: LayoutPreset, labels: Bool
     fun narrowed(cell: Float) = if (columnExtra >= 0f) cell else minOf(cell, maxOf(cell + columnExtra, icon + 8f, icon / .8f, minLabeledCell))
     fun spacedIcon(value: Float) = if (columnExtra <= 0f) value else minOf(value, maxOf(40f, value - columnExtra))
     val rows = appRows.coerceIn(BASE_APP_ROWS, MAX_APP_ROWS)
+    val denseRows = rows >= 8
+    // Keep the icon rhythm when labels are hidden; dense row counts (8..10) tighten label allowance smoothly so all rows fit.
+    val rowLabelSpace = if (denseRows && shrinkIconsForRows && labels) maxOf(15f, labelSpace - 4f) else labelSpace
+    fun denseRowFor(iconSize: Float, g: Float) = maxOf(if (denseRows) 44f else 48f, iconSize + rowLabelSpace) + g
     // Rows the page is spaced and centered for: the rows it shows (Rows › 4 keeps today's layout).
     var layoutRows = rows
-    // More rows never tighten the space under labels below 4 dp.
-    val tightGap = minOf(p.rowGap, 4f)
+    // More rows tighten the space under labels; 8..10 dense rows compact down to 2 dp cleanly.
+    val tightGap = minOf(p.rowGap, if (denseRows) 2f else 4f)
     var fitRows = BASE_APP_ROWS
     // Tier B (under 480 dp high) scrolls its page (HomeWorkspace) rather than shrink its icons past [MIN_ROW_ICON] to fit; Tier A, which
     // must fit, goes on to [LAST_RESORT_ICON]. Only the stacked page: the two-column page of a short, wide window keeps fitting.
@@ -542,8 +552,10 @@ fun homeGeometry(width: Float, height: Float, preset: LayoutPreset, labels: Bool
             else if (shrinkIconsForRows) {
                 // Both ways of spending the height: a filled widget is two rows tall, so everything shares (rows + 2) pitches.
                 val pitch = if (widgetsFillRows) fitHeight / (layoutRows + 2f) else (fitHeight - widget - 18f) / layoutRows
+                val floorIcon = if (denseRows) MIN_DENSE_ROW_ICON else MIN_ROWS_ICON
+                val useLabel = if (denseRows) rowLabelSpace else labelSpace
                 gap = tight
-                icon = minOf(icon, (pitch - labelSpace - tight).coerceAtLeast(MIN_ROWS_ICON))
+                icon = minOf(icon, (pitch - useLabel - tight).coerceAtLeast(floorIcon))
             }
         }
     }

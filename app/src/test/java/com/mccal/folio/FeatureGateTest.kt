@@ -13,8 +13,10 @@ import java.io.File
 class FeatureGateTest {
     private val root = generateSequence(File("").absoluteFile) { it.parentFile }.first { File(it, "CHANGELOG.md").exists() }
 
-    private val version = Regex("""^val folioVersion = "([^"]+)"""", RegexOption.MULTILINE)
-        .find(File(root, "app/build.gradle.kts").readText())!!.groupValues[1]
+    private val version = File(root, "app/build.gradle.kts").readText().let { gradle ->
+        (Regex("""^val upstreamFolioVersion = "([^"]+)"""", RegexOption.MULTILINE).find(gradle)
+            ?: Regex("""^val folioVersion = "([^"]+)"""", RegexOption.MULTILINE).find(gradle))!!.groupValues[1]
+    }
 
     @Test fun `no gate is still shut in the release it was meant to open in`() {
         for (gate in FeatureGate.closed()) {

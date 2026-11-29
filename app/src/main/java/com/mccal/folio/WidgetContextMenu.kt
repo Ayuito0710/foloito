@@ -63,10 +63,11 @@ internal object WidgetBounds {
     fun of(slot: Int): Rect? = bounds[slot]
 }
 
-/** The rows of the widget menu's first level, in order. Edit Widget exists only where the widget has something to edit. */
-internal enum class WidgetMenuAction { EDIT_WIDGET, SIZE, REPLACE, STACK, EDIT_HOME, MORE, REMOVE }
+/** The rows of the widget menu's first level, in order. Edit Stack sits first whenever the widget is stacked; Edit Widget appears when configurable. */
+internal enum class WidgetMenuAction { EDIT_STACK, EDIT_WIDGET, SIZE, REPLACE, STACK, EDIT_HOME, MORE, REMOVE }
 
-internal fun widgetMenuActions(canEdit: Boolean): List<WidgetMenuAction> = buildList {
+internal fun widgetMenuActions(canEdit: Boolean, stacked: Boolean = false): List<WidgetMenuAction> = buildList {
+    if (stacked) add(WidgetMenuAction.EDIT_STACK)
     if (canEdit) add(WidgetMenuAction.EDIT_WIDGET)
     add(WidgetMenuAction.SIZE); add(WidgetMenuAction.REPLACE); add(WidgetMenuAction.STACK)
     add(WidgetMenuAction.EDIT_HOME); add(WidgetMenuAction.MORE); add(WidgetMenuAction.REMOVE)
@@ -149,6 +150,7 @@ internal fun WidgetContextMenu(
     onAddToStack: () -> Unit = {},
     onRemoveFromStack: (Int) -> Unit = {},
     onShowFirstInStack: (Int) -> Unit = {},
+    onOpenEditStackModal: (() -> Unit)? = null,
     /** Rows the widget's page shows (More rows); sizes never reach past them. */
     rows: Int = GRID_ROWS,
 ) {
@@ -229,7 +231,7 @@ internal fun WidgetContextMenu(
             val safeBottom = with(density) { 32.dp.toPx() }
             val spaceBelow = screenH - (wBottom + gap) - safeBottom
             val spaceAbove = wTop - gap - safeTop
-            val estimatedH = with(density) { (MENU_ROW * widgetMenuActions(canEdit).size + 8.dp).toPx() }
+            val estimatedH = with(density) { (MENU_ROW * widgetMenuActions(canEdit, stacked).size + 8.dp).toPx() }
             val roomy = minOf(estimatedH, with(density) { 220.dp.toPx() })
             val placeBelow = estimatedH <= spaceBelow || (estimatedH > spaceAbove && spaceBelow >= spaceAbove && spaceBelow >= roomy)
             val placeAbove = !placeBelow && (estimatedH <= spaceAbove || spaceAbove >= roomy)
@@ -241,8 +243,10 @@ internal fun WidgetContextMenu(
             // Positioned from the measured height: the level changes it, and a window shorter than the screen would put the menu on the widget.
             var menuH by remember { mutableIntStateOf(0) }
 
-            // Absolute left, not start: menuLeft is measured from the screen's left edge, so right-to-left must not mirror it.
-            Column(Modifier.align(AbsoluteAlignment.TopLeft).absoluteOffset {
+            DuolioGlassContainer(
+                surface = DuolioGlassSurface.CONTEXT_POPOVER,
+                cornerRadius = FolioRadius.FLOATING.dp,
+                modifier = Modifier.align(AbsoluteAlignment.TopLeft).absoluteOffset {
                     IntOffset(menuLeft.roundToInt(), when {
                         placeBelow -> (wBottom + gap).roundToInt()
                         placeAbove -> (wTop - gap - menuH).roundToInt()
@@ -257,18 +261,26 @@ internal fun WidgetContextMenu(
                     transformOrigin = TransformOrigin(origX, if (placeBelow) 0f else 1f)
                 }
                 .clip(RoundedCornerShape(FolioRadius.FLOATING.dp))
-                // Opaque: with no blur behind (see above), a see-through surface let Home's icons read through the rows.
-                .background(FolioColors.PopoverSurface)
-                .border(FolioGlass.edge, RoundedCornerShape(FolioRadius.FLOATING.dp))
-                .clickable(remember { MutableInteractionSource() }, null) {}) {
+                .clickable(remember { MutableInteractionSource() }, null) {},
+            ) {
+            Column(Modifier.fillMaxWidth()) {
                 // A fade between levels, never a flash: the old level leaves as the new one arrives.
                 AnimatedContent(level, transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(90)) }, label = "widget menu level") { shown ->
                     Column(Modifier.heightIn(max = maxMenuH)) {
                         Column(Modifier.weight(1f, fill = false).fadingVerticalScroll()) {
                             when (shown) {
-                                WidgetMenuLevel.MAIN -> widgetMenuActions(canEdit).filter { it != WidgetMenuAction.REMOVE }.forEachIndexed { index, action ->
+                                WidgetMenuLevel.MAIN -> widgetMenuActions(canEdit, stacked).filter { it != WidgetMenuAction.REMOVE }.forEachIndexed { index, action ->
                                     if (index > 0) MenuDivider()
                                     when (action) {
+                                        WidgetMenuAction.EDIT_STACK -> MenuRow(stringResource(R.string.edit_stack), Icons.Rounded.Layers, maxLines = Int.MAX_VALUE,
+                                            tag = "widget-menu-edit-stack-main") {
+                                            if (onOpenEditStackModal != null) {
+                                                onClose()
+                                                onOpenEditStackModal()
+                                            } else {
+                                                level = WidgetMenuLevel.STACK
+                                            }
+                                        }
                                         WidgetMenuAction.EDIT_WIDGET -> MenuRow(stringResource(R.string.edit_widget), Icons.Rounded.Settings, maxLines = Int.MAX_VALUE,
                                             tag = "widget-menu-edit") { if (canConfigure) onConfigure() else onCustomize?.invoke() }
                                         WidgetMenuAction.SIZE -> MenuRow(stringResource(R.string.size), Icons.AutoMirrored.Rounded.KeyboardArrowRight, maxLines = Int.MAX_VALUE,
@@ -395,6 +407,7 @@ internal fun WidgetContextMenu(
                         }
                     }
                 }
+            }
             }
         }
     }

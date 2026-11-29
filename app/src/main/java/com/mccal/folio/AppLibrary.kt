@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.PushPin
@@ -51,6 +52,11 @@ internal fun AppLibrary(
     onTurnOnWork: (Long) -> Unit = {},
     /** Held by Home so a fold or an unfold, which builds this again for the other layout, keeps the place (LibraryPlace). */
     place: LibraryPlace? = null,
+    appLibraryStyle: AppLibraryStyle = AppLibraryStyle.IOS_CATEGORIES,
+    onAppLibraryStyleChange: (AppLibraryStyle) -> Unit = {},
+    appCategoryConfig: AppCategoryConfig = state.customCategories,
+    onOpenCategoryManager: () -> Unit = {},
+    onExitLaunchpad: () -> Unit = {},
 ) {
     val ownPlace = remember { LibraryPlace() }
     val kept = place ?: ownPlace
@@ -106,20 +112,39 @@ internal fun AppLibrary(
     }
     // iOS-style App Library: category tiles while browsing; the A–Z list for search, hidden and editing.
     var openCategory by kept::category
+    var openCustomKey by remember { mutableStateOf<String?>(null) }
     val browsing = state.libraryCategories && !editing && query.isBlank()
     val cleared by SuggestionsHistory.generation.collectAsStateWithLifecycle()
-    val categorized by produceState(emptyMap<LibraryCategory, List<AppEntry>>(), visibleApps, browsing, cleared) {
+    val categorized by produceState(
+        emptyList<ResolvedCategoryGroup>(),
+        visibleApps,
+        browsing,
+        cleared,
+        appCategoryConfig,
+    ) {
         if (!browsing) return@produceState
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             val pm = context.packageManager
             val byId = visibleApps.associateBy { it.id }
             val suggestions = RecentApps.load(context).mapNotNull(byId::get).take(8)
-            val collator = java.text.Collator.getInstance()
-            val grouped = visibleApps.groupBy { LibraryCategory.of(pm, (it.iconFrom ?: it).component.packageName) }
-                .mapValues { (_, apps) -> apps.sortedWith(compareBy(collator) { it.label }) }
-            buildMap {
-                if (suggestions.isNotEmpty()) put(LibraryCategory.SUGGESTIONS, suggestions)
-                grouped.entries.sortedWith(compareBy({ it.key == LibraryCategory.OTHER }, { -it.value.size })).forEach { put(it.key, it.value) }
+            val resolved = CustomCategoryLogic.resolveGroups(
+                apps = visibleApps,
+                config = appCategoryConfig,
+                autoCategoryOf = { LibraryCategory.of(pm, (it.iconFrom ?: it).component.packageName) },
+                defaultTitleOf = { context.getString(it.title) },
+            )
+            buildList {
+                if (suggestions.isNotEmpty()) {
+                    add(
+                        ResolvedCategoryGroup(
+                            key = LibraryCategory.SUGGESTIONS.name,
+                            title = context.getString(LibraryCategory.SUGGESTIONS.title),
+                            isCustom = false,
+                            apps = suggestions,
+                        ),
+                    )
+                }
+                addAll(resolved)
             }
         }
     }
@@ -137,10 +162,21 @@ internal fun AppLibrary(
         snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
             .collect { (index, offset) -> kept.index = index; kept.offset = offset }
     }
+    val activeCategoryGroup = when {
+        !browsing -> null
+        openCustomKey != null -> categorized.firstOrNull { it.key == openCustomKey }
+        openCategory != null -> categorized.firstOrNull { it.key == openCategory?.name }
+        else -> null
+    }
     // Like iOS, a category opens as an expanded folder over the library instead of replacing it.
-    openCategory?.takeIf { browsing }?.let { category ->
-        CategoryFolder(stringResource(category.title), categorized[category].orEmpty(), onDismiss = { openCategory = null },
-            onLaunch = { openCategory = null; onLaunchFrom(it, null) }, onActions = { openCategory = null; onActions(it) })
+    activeCategoryGroup?.let { group ->
+        CategoryFolder(
+            group.title,
+            group.apps,
+            onDismiss = { openCategory = null; openCustomKey = null },
+            onLaunch = { openCategory = null; openCustomKey = null; onLaunchFrom(it, null) },
+            onActions = { openCategory = null; openCustomKey = null; onActions(it) },
+        )
     }
     Surface(modifier, shape = RoundedCornerShape(FolioRadius.PANEL.dp),
         color = if (glass) Glass.copy(alpha = .48f) else MaterialTheme.colorScheme.surface,
@@ -163,6 +199,60 @@ internal fun AppLibrary(
                 ink = ink, onSearch = {
                     if (!editing && query.isNotBlank()) openEnterSearch(context, state, query)
                 })
+            if (!editing && browsing && appLibraryStyle == AppLibraryStyle.IOS_CATEGORIES) {
+                val tone = com.folioplus.fork.glass.LocalLiquidGlassTone.current
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = FolioSpace.SMALL.dp),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    DuolioGlassContainer(
+                        surface = DuolioGlassSurface.FLOATING_PILL,
+                        cornerRadius = FolioRadius.GROUP.dp,
+                        onClick = onOpenCategoryManager,
+                        contentPadding = PaddingValues(horizontal = FolioSpace.MEDIUM.dp, vertical = 6.dp),
+                        modifier = Modifier.testTag("manage-categories-pill"),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(FolioSpace.TINY.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CreateNewFolder,
+                                contentDescription = null,
+                                tint = tone.inkColor,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = stringResource(R.string.manage_categories),
+                                color = tone.inkColor,
+                                fontSize = FolioType.FOOTNOTE.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                    }
+                }
+            }
+            if (!editing && appLibraryStyle == AppLibraryStyle.MACOS_LAUNCHPAD) {
+                LaunchpadGrid(
+                    apps = visibleApps,
+                    pinned = pinned,
+                    editing = editing,
+                    query = query,
+                    loading = state.loading,
+                    drag = drag,
+                    pageIndex = page,
+                    inkColor = ink,
+                    onLaunchFrom = onLaunchFrom,
+                    onPin = onPin,
+                    onActions = onActions,
+                    onExitToHome = onExitLaunchpad,
+                    onClearQuery = { onQuery("") },
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
             var libraryWidth by remember { mutableStateOf(360.dp) }
             val density = androidx.compose.ui.platform.LocalDensity.current
             LazyColumn(Modifier.weight(1f).edgeFade(listState).onSizeChanged { libraryWidth = with(density) { it.width.toDp() } }.testTag("all-apps-list"), state = listState,
@@ -181,10 +271,26 @@ internal fun AppLibrary(
                 if (browsing && categorized.isNotEmpty()) {
                     // Tiles stay iPhone-sized: more columns on the wide inner screen instead of giant tiles.
                     val columns = libraryColumns(libraryWidth.value)
-                    items(categorized.entries.toList().chunked(columns), key = { row -> "cat-" + row.first().key.name }) { row ->
+                    items(categorized.chunked(columns), key = { row -> "cat-" + row.first().key }) { row ->
                         Row(Modifier.fillMaxWidth().padding(bottom = FolioSpace.COMFY.dp), horizontalArrangement = Arrangement.spacedBy(FolioSpace.COMFY.dp)) {
-                            row.forEach { (cat, apps) ->
-                                CategoryCard(stringResource(cat.title), apps, Modifier.weight(1f), labelColor = ink, onLaunch = { onLaunchFrom(it, null) }) { openCategory = cat }
+                            row.forEach { group ->
+                                CategoryCard(
+                                    title = group.title,
+                                    apps = group.apps,
+                                    modifier = Modifier.weight(1f),
+                                    labelColor = ink,
+                                    onLaunch = { onLaunchFrom(it, null) },
+                                    onLongPress = onOpenCategoryManager,
+                                ) {
+                                    val builtIn = LibraryCategory.entries.firstOrNull { it.name == group.key }
+                                    if (builtIn != null) {
+                                        openCategory = builtIn
+                                        openCustomKey = null
+                                    } else {
+                                        openCategory = null
+                                        openCustomKey = group.key
+                                    }
+                                }
                             }
                             repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
                         }
@@ -243,6 +349,7 @@ internal fun AppLibrary(
                         }
                     }
                 }
+            }
             }
         }
     }

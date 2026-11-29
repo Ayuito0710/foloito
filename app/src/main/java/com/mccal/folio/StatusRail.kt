@@ -31,6 +31,9 @@ import androidx.compose.runtime.*
 import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onGloballyPositioned
+import com.folioplus.fork.glass.GlassSurfaceRole
+import com.folioplus.fork.glass.LiquidGlassSurface
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.geometry.Size
@@ -73,6 +76,13 @@ data class StatusStyle(
     val spacing: Float = STANDARD_SPACING,
     /** Thicker rings with a clearer track (also on while Android's Bold text is on, see [RingLook]). */
     val strongRings: Boolean = false,
+    /** Step 3 Dual-Zone Status Capsule modules (all default false to preserve golden geometry). */ // [FOLIO+]
+    val showSot: Boolean = false,
+    val showVpnDns: Boolean = false,
+    val showTwsBattery: Boolean = false,
+    val showRingerModule: Boolean = false,
+    val showPrivacyDot: Boolean = false,
+    val showUnreadCount: Boolean = false,
 ) {
     /** At or near Compact, text lines pack tight too, as the old Compact choice did. */
     val tight get() = spacing < (COMPACT_SPACING + STANDARD_SPACING) / 2f
@@ -80,6 +90,14 @@ data class StatusStyle(
         .put("showBatteryPercent", showBatteryPercent).put("glyph", glyph.name).put("colorfulBattery", colorfulBattery).put("chargingBolt", chargingBolt)
         .put("railGlass", railGlass.toDouble()).put("showSilent", showSilent)
         .put("background", background).put("spacing", spacing.toDouble()).put("strongRings", strongRings)
+        .also { o -> // [FOLIO+]
+            if (showSot) o.put("showSot", true)
+            if (showVpnDns) o.put("showVpnDns", true)
+            if (showTwsBattery) o.put("showTwsBattery", true)
+            if (showRingerModule) o.put("showRingerModule", true)
+            if (showPrivacyDot) o.put("showPrivacyDot", true)
+            if (showUnreadCount) o.put("showUnreadCount", true)
+        }
 
     companion object {
         const val STANDARD_SPACING = 4f
@@ -94,6 +112,12 @@ data class StatusStyle(
             showSilent = j.optBoolean("showSilent", true),
             background = j.optBoolean("background", true),
             strongRings = j.optBoolean("strongRings", false),
+            showSot = j.optBoolean("showSot", false),
+            showVpnDns = j.optBoolean("showVpnDns", false),
+            showTwsBattery = j.optBoolean("showTwsBattery", false),
+            showRingerModule = j.optBoolean("showRingerModule", false),
+            showPrivacyDot = j.optBoolean("showPrivacyDot", false),
+            showUnreadCount = j.optBoolean("showUnreadCount", false),
             // Before the slider, spacing was Standard or Compact.
             spacing = if (j.has("spacing")) j.optDouble("spacing", STANDARD_SPACING.toDouble()).toFloat().takeIf { it.isFinite() }?.coerceIn(0f, 16f) ?: STANDARD_SPACING
                 else if (j.optBoolean("compactSpacing", false)) COMPACT_SPACING else STANDARD_SPACING)
@@ -188,20 +212,38 @@ fun StatusRail(
     /** A tap on the rail, as on the iPhone Duo's status control: Home passes the one that opens Control Center. Null leaves the rail plain. */
     onOpen: (() -> Unit)? = null,
     openLabel: String? = null,
+    /** Dynamic height ceiling (dp) passed from Home so expanded Zone B tray never collides with Dock (#Step 3). */
+    maxCapsuleHeightDp: Float = Float.POSITIVE_INFINITY, // [FOLIO+]
 ) {
     // Text sits on the frosted capsule, not straight on the wallpaper, so pick its color from how light the capsule
     // looks: the wallpaper's main color seen through the glass. An explicit Light or Dark "Text on Home" still wins.
     val tone = LocalWallpaperTone.current
-    val glassColor = Glass
+    val baseLiquidLook = com.folioplus.fork.glass.LocalLiquidGlassLook.current
+    val glassEnabled = com.folioplus.fork.core.ForkFeatureFlags.SIDEBAR_CONTINUOUS_SCROLL_AND_CAPSULE
+    val railFrostLevel = com.folioplus.fork.glass.LiquidGlassLook.levelFromFrost(style.railGlass)
+    val railLook = remember(baseLiquidLook, railFrostLevel, tone.prefersDarkText) {
+        com.folioplus.fork.glass.LiquidGlassLook.resolve(
+            level = if (kotlin.math.abs(railFrostLevel - baseLiquidLook.level) < 0.02f) baseLiquidLook.level else railFrostLevel,
+            onLight = tone.prefersDarkText,
+            solid = baseLiquidLook.solid,
+            baseTintColor = if (baseLiquidLook.baseColor != FolioColors.SurfaceCard && baseLiquidLook.baseColor != FolioColors.SecondaryBackground) baseLiquidLook.baseColor else null,
+            outlineAlphaOverride = if (baseLiquidLook.solid) null else baseLiquidLook.darkOuterRimAlpha,
+        )
+    }
+    val glassColor = if (glassEnabled) railLook.baseColor else Glass
     val homeInk = LocalHomeInk.current.let { base ->
         if (!base.automatic) base else {
             val wallpaperLum = tone.primary?.let { Color(it).luminance() } ?: if (tone.prefersDarkText) .75f else .25f
             // Without the capsule the text sits right on the wallpaper.
             val capsuleLum = if (!style.background) wallpaperLum
+                else if (glassEnabled) wallpaperLum + (glassColor.luminance() - wallpaperLum) * railLook.baseFillAlpha.coerceIn(0f, 1f) * 1.4f
                 else wallpaperLum + (glassColor.luminance() - wallpaperLum) * style.railGlass.coerceIn(0f, 1f) * 1.6f
             HomeInk(dark = capsuleLum.coerceIn(0f, 1f) > .5f, automatic = true)
         }
     }
+    val (moduleSnapshot, onCycleRinger) = com.folioplus.fork.status.rememberStatusModulesSnapshot(style, locationInUse)
+    val anyModules = com.folioplus.fork.status.StatusModulesPolicy.hasAnyModuleEnabled(style)
+    var zoneAHeightDp by remember { mutableFloatStateOf(0f) }
     val ink = homeInk.primary
     // Over light wallpapers (dark text) the frosted capsule is light too, so dim parts and colors need more weight to read.
     val onLight = homeInk.dark
@@ -304,27 +346,59 @@ fun StatusRail(
                     modifier = Modifier.size(18.dp))
             }
             val hasContent = style.showTime || (!compact && style.showDate) || style.glyph != StatusGlyph.NONE ||
-                (!compact && style.showBatteryPercent)
+                (!compact && style.showBatteryPercent) || anyModules // [FOLIO+]
             // Same frosted capsule as the dock so status and dock read as one side rail.
             val tight = style.tight
-            if (hasContent) Column(Modifier.fillMaxWidth()
-                .then(if (style.background) Modifier.background(Glass.copy(alpha = style.railGlass), capsule)
-                    .border(1.dp, LocalGlassLook.current.outlineColor, capsule) else Modifier)
-                .then(if (pressShade > 0f) Modifier.background(ink.copy(alpha = pressShade), capsule) else Modifier)
-                // Standard (4) and Compact (0) keep their old padding; the slider moves between and past them.
-                .padding(vertical = if (compact) FolioSpace.SMALL.dp else (8f + style.spacing).coerceAtMost(12f).dp),
-                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(style.spacing.dp)) {
+            val showLegacySilent = status.silent && style.showSilent && !(anyModules && style.showRingerModule)
+            val densityForTray = LocalDensity.current
+            if (hasContent) LiquidGlassSurface(
+                role = GlassSurfaceRole.HOME_WALLPAPER_GLASS,
+                surfaceKind = com.folioplus.fork.glass.GlassSurfaceKind.SIDE_BAR_CAPSULE,
+                cornerRadius = FolioRadius.RAIL.dp,
+                look = railLook,
+                pressAlpha = pressShade,
+                reduceMotion = still,
+                drawBackground = style.background,
+                enabled = glassEnabled,
+                modifier = Modifier.fillMaxWidth()
+                    .liquidGlassSquish(press, intensity = 0.85f)
+                    .then(
+                        if (!glassEnabled) {
+                            Modifier
+                                .then(if (style.background) Modifier.background(Glass.copy(alpha = style.railGlass), capsule)
+                                    .border(1.dp, LocalGlassLook.current.outlineColor, capsule) else Modifier)
+                                .then(if (pressShade > 0f) Modifier.background(ink.copy(alpha = pressShade), capsule) else Modifier)
+                        } else Modifier,
+                    ),
+            ) {
+                Column(
+                    Modifier.fillMaxWidth()
+                        // Standard (4) and Compact (0) keep their old padding; the slider moves between and past them.
+                        .padding(vertical = if (compact) FolioSpace.SMALL.dp else (8f + style.spacing).coerceAtMost(12f).dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(style.spacing.dp),
+                ) {
+                if (anyModules) com.folioplus.fork.status.PrivacyDotCrown(moduleSnapshot.activePrivacySensors, style.showPrivacyDot) // [FOLIO+]
+                Column(
+                    Modifier.fillMaxWidth().onGloballyPositioned { coords ->
+                        zoneAHeightDp = with(densityForTray) { coords.size.height.toDp().value }
+                    },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(style.spacing.dp),
+                ) {
                 focus?.let { Icon(it.icon(), stringResource(R.string.focus_on_named, it.name), tint = androidx.compose.ui.graphics.Color(it.color).let { c ->
                     if (LocalHomeInk.current.dark) c else androidx.compose.ui.graphics.lerp(c, androidx.compose.ui.graphics.Color.White, .35f) },
                     modifier = Modifier.size(if (compact) 14.dp else 16.dp).testTag("status-focus")) }
-                if (status.silent && style.showSilent) Icon(Icons.Rounded.NotificationsOff, null,
+                if (showLegacySilent) Icon(Icons.Rounded.NotificationsOff, null,
                     tint = if (style.colorfulBattery) (if (onLight) SilentOnLight else Silent) else ink,
                     modifier = Modifier.size(if (compact) 14.dp else 16.dp).testTag("status-silent"))
+                val statusShadow = homeGlassTextShadow()
                 if (style.showTime) Text(now.format(timeFormatter), color = ink, fontSize = timeSize, fontWeight = FontWeight.SemiBold,
-                    style = TextStyle(fontFeatureSettings = "tnum"),
+                    style = TextStyle(fontFeatureSettings = "tnum", shadow = statusShadow),
                     lineHeight = if (tight) timeSize * 1.05f else androidx.compose.ui.unit.TextUnit.Unspecified,
                     maxLines = 1, softWrap = false, overflow = TextOverflow.Clip)
                 if (!compact && style.showDate) Text(now.format(dateFormatter), color = ink.copy(alpha = if (onLight) .85f else .7f), fontSize = detailSize,
+                    style = TextStyle(shadow = statusShadow),
                     lineHeight = if (tight) detailSize * 1.1f else androidx.compose.ui.unit.TextUnit.Unspecified,
                     fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false, overflow = TextOverflow.Clip)
                 when (style.glyph) {
@@ -623,6 +697,20 @@ fun StatusRail(
                             maxLines = 1, softWrap = false, overflow = TextOverflow.Clip)
                     }
                 }
+                }
+                if (anyModules) { // [FOLIO+]
+                    com.folioplus.fork.status.StatusAdaptiveDivider(onLight = onLight, ink = ink)
+                    com.folioplus.fork.status.StatusModulesTray(
+                        style = style,
+                        snapshot = moduleSnapshot,
+                        ink = ink,
+                        onLight = onLight,
+                        fontScale = fontScale,
+                        maxTrayHeightDp = com.folioplus.fork.status.StatusModulesPolicy.computeMaxTrayHeightDp(maxCapsuleHeightDp, zoneAHeightDp),
+                        onCycleRinger = onCycleRinger,
+                    )
+                }
+                }
             }
             if (island != null) { Spacer(Modifier.height(8.dp)); island() }
         }
@@ -733,7 +821,7 @@ private fun RollingNumber(value: Int?, color: Color, fontSize: androidx.compose.
 
 /** Asks the window for the display's top refresh rate while [active] (Android 15+), and hands the choice back when it ends. */
 @Composable
-private fun RequestFastFrames(active: Boolean) {
+internal fun RequestFastFrames(active: Boolean) {
     val view = androidx.compose.ui.platform.LocalView.current
     androidx.compose.runtime.DisposableEffect(view, active) {
         var asked = false

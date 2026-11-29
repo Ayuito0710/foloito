@@ -81,8 +81,6 @@ class DuoApplication : Application() {
         DiscoverEmbedding.initialize(this)
         DiscoverBounds.initialize(this)
         FolioMotion.initialize(this)
-        // Matches the Market's background-refresh setting to reality, so turning it off really stops it.
-        MarketRefreshJob.schedule(this)
     }
 
     /**
@@ -228,7 +226,14 @@ class DiscoverActivity : DiscoverPageActivity() {
             val status = ScreenshotMode.status(monitor.state.collectAsStateWithLifecycle().value, ScreenshotMode.on.collectAsStateWithLifecycle().value)
             DuoTheme(rememberSavedAppearance().dark) {
             // Discover is its own window, so it needs the Glass setting too (the Side Bar outline follows it).
-            androidx.compose.runtime.CompositionLocalProvider(LocalGlassLook provides GlassLook(state.widgetGlass, state.glassOutline)) {
+            androidx.compose.runtime.CompositionLocalProvider(
+                LocalGlassLook provides GlassLook(state.widgetGlass, state.glassOutline),
+                com.folioplus.fork.glass.LocalLiquidGlassLook provides com.folioplus.fork.glass.LiquidGlassLook.resolve( // [FOLIO+]
+                    level = state.liquidGlassLevel,
+                    onLight = false,
+                    solid = state.reduceTransparency,
+                ),
+            ) {
                 BackHandler { DiscoverSession.requestHome(this) }
                 // The same swap as Home: Discover collects its own state, so it applies it here too.
                 DiscoverDock(rememberDisguised(if (state.loading) state.copy(apps = startupApps) else state), status, fullSize.value, onLaunch = ::launchApp,

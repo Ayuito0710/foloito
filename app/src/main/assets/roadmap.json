@@ -3,6 +3,60 @@
   "note": "Where Folio is headed. Plans can change with feedback, and Android doesn't allow everything iOS does.",
   "sections": [
     {
+      "release": "1.0.1",
+      "subtitle": "Real Wallpaper Liquid Glass, Context Menu & Zero-Shift Edit Controls",
+      "items": [
+        {
+          "icon": "rings",
+          "color": "#32ADE6",
+          "title": "Real Wallpaper Liquid Glass Studio",
+          "detail": "Feeds real system wallpaper pixels with native GPU hardware blur, bold curved refraction, folder Liquid Glass, and 5 live 120Hz sliders.",
+          "status": "done"
+        },
+        {
+          "icon": "grid",
+          "color": "#30D158",
+          "title": "Unblurred Focus Context Menu & Snappy Drag",
+          "detail": "Fixes finger-lift app launch with strict 3-layer menu rendering and upgraded iOS 120Hz SpringBoard physics.",
+          "status": "done"
+        },
+        {
+          "icon": "dock",
+          "color": "#0A84FF",
+          "title": "Zero-Shift Bottom-Right Edit Controls",
+          "detail": "Stacks Edit, Undo, and Redo vertically above Add and Done on the bottom-right with 0.0 px Home shift.",
+          "status": "done"
+        }
+      ]
+    },
+    {
+      "release": "1.0.0",
+      "subtitle": "Duolio Optical Liquid Glass & 120Hz Motion",
+      "items": [
+        {
+          "icon": "rings",
+          "color": "#32ADE6",
+          "title": "iOS 27 Optical Liquid Glass",
+          "detail": "Snell's law meniscus refraction, Beer-Lambert depth absorption, dual opposing specular arcs, bright-wallpaper contrast protection, and a continuous Clear-to-Tinted slider.",
+          "status": "done"
+        },
+        {
+          "icon": "grid",
+          "color": "#30D158",
+          "title": "120Hz Hold, Menu & Drag Motion",
+          "detail": "Three-path Home icon hold, menu, and drag state machine with flicker-free in-window blur and zero-recomposition live slider peek.",
+          "status": "done"
+        },
+        {
+          "icon": "dock",
+          "color": "#0A84FF",
+          "title": "Standalone Duolio Identity",
+          "detail": "Zero-telemetry release hardening and isolated com.duolio.launcher identity for clean side-by-side installation.",
+          "status": "done"
+        }
+      ]
+    },
+    {
       "release": "0.6.8",
       "subtitle": "Your language, your Home, and Smooth",
       "items": [

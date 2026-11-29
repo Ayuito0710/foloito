@@ -40,7 +40,7 @@ import androidx.compose.ui.semantics.semantics
         if (status.hasReport) {
             var copied by remember { mutableStateOf(false) }
             CardAction(stringResource(R.string.performance_copy), onClick = {
-                context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Folio performance report", PerfLog.reportText()))
+                context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Duolio performance report", PerfLog.reportText()))
                 copied = true
             }, modifier = Modifier.testTag("performance-copy"))
             CardAction(stringResource(R.string.performance_share), onClick = {

@@ -4,7 +4,13 @@ import java.util.UUID
 
 private const val FOLDER_PREFIX = "folder:"
 
-data class FolderEntry(val id: String, val title: String, val appIds: List<String>)
+@androidx.compose.runtime.Immutable
+data class FolderEntry(
+    val id: String,
+    val title: String,
+    val appIds: List<String>,
+    val large: Boolean = false,
+)
 
 fun newFolderId(): String = FOLDER_PREFIX + UUID.randomUUID()
 fun isReservedFolderId(id: String) = id.startsWith(FOLDER_PREFIX)

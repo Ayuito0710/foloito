@@ -26,7 +26,7 @@ internal fun ccAllowedSizes(id: String, cols: Int): List<Pair<Int, Int>> = when 
     CC_MEDIA -> listOf(2 to 2, 2 to 1, cols to 2).distinct().filter { it.first <= cols }
     CC_BRIGHTNESS, CC_VOLUME -> listOf(1 to 2, 1 to 3)
     CC_FOCUS -> listOf(cols to 1, 2 to 1, 2 to 2).distinct().filter { it.first <= cols }
-    else -> listOf(1 to 1, 2 to 1)
+    else -> com.folioplus.fork.controlcenter.ForkCcModules.allowedSizes(id, cols) ?: listOf(1 to 1, 2 to 1) // [FOLIO+]
 }
 
 /** The places Control Center's Controls page has today, for [controls] in their saved order: the same page [controlCenterGrid] draws. */
@@ -215,7 +215,8 @@ internal fun ccFreeCells(slots: List<CcSlot>, cols: Int, rows: Int): List<Pair<I
 data class CcSavedLayout(val cols: Int, val slots: List<CcSlot>, val focusOn: Boolean = false)
 
 private fun ccKnownId(id: String): Boolean =
-    id in setOf(CC_CONNECTIVITY, CC_MEDIA, CC_BRIGHTNESS, CC_VOLUME, CC_FOCUS) || CcControl.entries.any { it.name == id }
+    id in com.folioplus.fork.controlcenter.ForkCcModules.ALL_IDS || // [FOLIO+]
+        id in setOf(CC_CONNECTIVITY, CC_MEDIA, CC_BRIGHTNESS, CC_VOLUME, CC_FOCUS) || CcControl.entries.any { it.name == id }
 
 internal fun ccLayoutToJson(layout: CcSavedLayout): org.json.JSONObject = org.json.JSONObject()
     .put("cols", layout.cols)

@@ -25,6 +25,7 @@ internal object SupporterReminder {
     internal fun due(stage: SupporterReminderStage?, sent: Int): Boolean = stage != null && stage.ordinal > sent
 
     fun check(context: Context) {
+        if (com.folioplus.fork.core.ForkConfig.UNLOCK_ALL_SUPPORTER_FEATURES) return // [FOLIO+]
         val state = runCatching { Supporter.state(context) }.getOrNull() ?: return
         val serial = when (state) { is SupporterState.Active -> state.serial; is SupporterState.Expired -> state.serial; SupporterState.None -> return }
         val stage = supporterReminderStage(state)

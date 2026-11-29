@@ -5,8 +5,8 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** 3: 36-cell Home pages (More rows); versions 1–2 had 24-cell pages and are moved on import. */
-const val LAYOUT_BACKUP_VERSION = 3
+/** 4: 48-cell Home pages (up to 10 rows); version 3 had 36-cell pages; versions 1–2 had 24-cell pages. */
+const val LAYOUT_BACKUP_VERSION = 4
 const val MAX_LAYOUT_BACKUP_BYTES = 2 * 1024 * 1024
 private const val MAX_BACKUP_PAGES = 100
 
@@ -103,7 +103,8 @@ fun encodeLayoutBackup(
         .put("columnGap", value.columnGap).put("dockSpacing", value.dockSpacing).put("widgetScale", value.widgetScale).put("pageTop", value.pageTop).put("dockSize", value.dockSize).put("dockCentered", value.dockCentered).put("dockCompact", value.dockCompact)
     val root = JSONObject().put("version", LAYOUT_BACKUP_VERSION).put("sourceScope", sourceScope).put("apps", apps)
         .put("homeSlots", JSONArray(state.homeSlots)).put("leadingSlots", JSONArray(state.leadingSlots))
-        .put("dock", JSONArray(state.dock)).put("folders", folders).put("widgets", widgets)
+        .put("dock", JSONArray(state.dock.take(MAX_DOCK_SLOTS))).put("folders", folders).put("widgets", widgets) // [FOLIO+]
+        .also { o -> com.folioplus.fork.dock.SideBarScrollMath.encodeBackupDockExtra(state.dock)?.let { o.put(com.folioplus.fork.dock.DOCK_EXTRA_BACKUP_KEY, it) } }
         .put("labels", state.labels).put("googleSearch", state.googleSearch).put("verticalStatus", state.verticalStatus)
         .put("compact", preset(state.compact)).put("expanded", preset(state.expanded))
         // Only when there is one, so a backup from a phone that never made one is exactly what it was, and older Folio reads it.
@@ -182,13 +183,24 @@ fun decodeLayoutBackup(raw: String, currentApps: List<AppEntry>, currentProfiles
         require(id in appMetadata) { "Layout references an app without metadata" }
         return id.takeIf { it in available } ?: run { missing += "$id (${appMetadata.getValue(id)})"; null }
     }
-    // Versions 1–2 have 24-cell pages: the same cells keep their place on today's pages.
+    // Versions 1–2 had 24-cell pages; version 3 had 36-cell pages; version 4 has 48-cell pages.
     val legacyGrid = version < 3
-    val pageCells = if (legacyGrid) LEGACY_HOME_CELLS else HOME_CELLS
+    val legacyGrid36 = version == 3
+    val pageCells = when {
+        legacyGrid -> LEGACY_HOME_CELLS
+        legacyGrid36 -> LEGACY_HOME_CELLS_36
+        else -> HOME_CELLS
+    }
     val slotsArray = root.getJSONArray("homeSlots")
     require(slotsArray.length() <= pageCells * MAX_BACKUP_PAGES)
     val rawSlots = List(slotsArray.length()) { index -> if (slotsArray.isNull(index)) null else slotsArray.getString(index) }
-        .let { if (legacyGrid) migrateLegacyHomeSlots(it) else it }
+        .let {
+            when {
+                legacyGrid -> migrateLegacyHomeSlots(it)
+                legacyGrid36 -> migrateSlotsFrom36To48(it)
+                else -> it
+            }
+        }
     val rawLeadingSlots = if (version == 1) List(HOME_CELLS) { null } else {
         val array = root.getJSONArray("leadingSlots")
         require(array.length() == pageCells) { "Unfolded-only page must contain exactly $pageCells cells" }
@@ -209,7 +221,9 @@ fun decodeLayoutBackup(raw: String, currentApps: List<AppEntry>, currentProfiles
     }
     val dockArray = root.getJSONArray("dock")
     require(dockArray.length() in MIN_DOCK_SLOTS..MAX_DOCK_SLOTS)
-    val rawDock = List(dockArray.length()) { index -> if (dockArray.isNull(index)) null else dockArray.getString(index) }
+    val rawDockHead = List(dockArray.length()) { index -> if (dockArray.isNull(index)) null else dockArray.getString(index) }
+    val rawDock = (rawDockHead + com.folioplus.fork.dock.SideBarScrollMath.decodeBackupDockExtra(root)) // [FOLIO+]
+        .take(com.folioplus.fork.dock.MAX_SCROLLABLE_DOCK_SLOTS)
     // The same rules Folio's own saved layout is held to (LauncherModel): an app on Home may also be in the dock, as a fresh setup puts
     // Phone, Chrome and Messages in both, so a backup Folio wrote can always be restored. Everything else still appears once.
     val dockApps = rawDock.filterNotNull()

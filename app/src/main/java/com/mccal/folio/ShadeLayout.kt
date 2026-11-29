@@ -83,6 +83,17 @@ internal fun pullTabWanted(stripOtherwise: Boolean, tabsOn: Boolean, fullScreen:
 internal fun pullStripWanted(pullOn: Boolean, overApps: Boolean, panelsOn: Boolean, safeMode: Boolean, folioInFront: Boolean, fullScreen: Boolean): Boolean =
     pullOn && overApps && panelsOn && !safeMode && !folioInFront && !fullScreen
 
+/** Extended over-apps pull check that also allows custom split-zone Accessibility shade triggers when [panelsOn] is false (#Track B4). */
+internal fun pullStripActiveForOverApps(
+    pullOn: Boolean,
+    overApps: Boolean,
+    panelsOn: Boolean,
+    customOverAppsWithoutPanels: Boolean,
+    safeMode: Boolean,
+    folioInFront: Boolean,
+    fullScreen: Boolean,
+): Boolean = pullOn && ((panelsOn && overApps) || (!panelsOn && customOverAppsWithoutPanels)) && !safeMode && !folioInFront && !fullScreen
+
 /**
  * Whether letting go of Control Center's swipe-away pull closes it: the panel was pulled up (the offset is negative) past [thresholdPx], or the
  * finger left with an upward speed over [flickPxPerSec] ([velocityY] is negative going up). Both limits are in pixels of the density they are asked at.

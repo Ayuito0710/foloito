@@ -3,12 +3,37 @@ package com.mccal.folio
 import kotlin.math.roundToInt
 
 const val GRID_COLUMNS = 4
-/** Stored rows per page: the two half-height widget rows and up to [MAX_APP_ROWS] app rows ("More rows"). */
-const val GRID_ROWS = 2 + 7
+/** Pre-v0.24 rows per page (7 app rows + 2 widget rows = 36 cells/page) kept for schema migration. */
+const val LEGACY_GRID_ROWS_7 = 2 + 7
+const val LEGACY_HOME_CELLS_36 = GRID_COLUMNS * LEGACY_GRID_ROWS_7
+/** Stored rows per page: the two half-height widget rows and up to [MAX_APP_ROWS] app rows (8, 9, 10 rows). */
+const val GRID_ROWS = 2 + 10
 const val HOME_CELLS = GRID_COLUMNS * GRID_ROWS
 /** App rows every page shows; Automatic adds up to [MAX_APP_ROWS] where the screens have room. */
 const val BASE_APP_ROWS = 4
 const val MAX_APP_ROWS = GRID_ROWS - 2
+
+internal const val LEGACY_CELLS_PER_PAGE = 36
+internal const val NEW_CELLS_PER_PAGE = 48
+
+/**
+ * Safely remaps contiguous page slots from pre-v0.24 (36 cells/page) to v0.24 (48 cells/page).
+ * Every existing page p retains its exact cells at [p * 48 .. p * 48 + 35], followed by 12 null
+ * cells for rows 8, 9, and 10. Zero apps change pages and zero folders/widgets move.
+ */
+internal fun migrateSlotsFrom36To48(legacySlots: List<String?>): List<String?> {
+    if (legacySlots.isEmpty()) return emptyList()
+    val pageCount = (legacySlots.size + LEGACY_CELLS_PER_PAGE - 1) / LEGACY_CELLS_PER_PAGE
+    val out = ArrayList<String?>(pageCount * NEW_CELLS_PER_PAGE)
+    for (p in 0 until pageCount) {
+        val start = p * LEGACY_CELLS_PER_PAGE
+        for (local in 0 until LEGACY_CELLS_PER_PAGE) {
+            out.add(legacySlots.getOrNull(start + local))
+        }
+        repeat(NEW_CELLS_PER_PAGE - LEGACY_CELLS_PER_PAGE) { out.add(null) }
+    }
+    return out.dropLastWhile { it == null }
+}
 /** Before More rows, pages were 4×6 (24 cells) and the retained schema-5 overflow widget sat at row 6. */
 const val LEGACY_GRID_ROWS = 6
 const val LEGACY_HOME_CELLS = GRID_COLUMNS * LEGACY_GRID_ROWS
@@ -136,9 +161,12 @@ sealed interface DropTarget {
     data object Remove : DropTarget
 }
 
-fun canPlaceInDock(layout: HomeLayout, id: String, capacity: Int = STANDARD_DOCK_SLOTS): Boolean =
-    id.isNotBlank() && !isReservedFolderId(id) && layout.folders.none { id in it.appIds } &&
-        (id in layout.dock || layout.dock.any { it == null } || layout.dock.size < capacity)
+fun canPlaceInDock(layout: HomeLayout, id: String, capacity: Int = STANDARD_DOCK_SLOTS): Boolean {
+    if (id.isBlank() || isReservedFolderId(id) || layout.folders.any { id in it.appIds }) return false
+    if (id in layout.dock) return true
+    val nonNullCount = layout.dock.count { it != null }
+    return nonNullCount < capacity && (layout.dock.any { it == null } || layout.dock.size < capacity)
+}
 
 fun WidgetPlacement.coveredIndices(): Set<Int> {
     if (page < -1) return emptySet()
@@ -155,8 +183,20 @@ private fun WidgetPlacement.valid() =
         row + spanY <= GRID_ROWS && offsetX.isFinite() && offsetY.isFinite() && offsetX in -MAX_WIDGET_OFFSET..MAX_WIDGET_OFFSET &&
         offsetY in -MAX_WIDGET_OFFSET..MAX_WIDGET_OFFSET
 
-private fun widgetCells(layout: HomeLayout, exceptSlot: Int? = null) = layout.widgetPlacements
-    .filter { it.slot != exceptSlot }.flatMapTo(mutableSetOf()) { it.coveredIndices() }
+private fun widgetCells(layout: HomeLayout, exceptSlot: Int? = null) =
+    layout.widgetPlacements.filter { it.slot != exceptSlot }.flatMapTo(mutableSetOf()) { it.coveredIndices() }
+
+private fun fixedBlockedCells(layout: HomeLayout, exceptWidgetSlot: Int? = null, exceptFolderId: String? = null) =
+    widgetCells(layout, exceptWidgetSlot) + largeFolderCoveredCells(layout, exceptFolderId = exceptFolderId)
+
+private fun largeFolderOwnedAllCells(layout: HomeLayout, exceptFolderId: String? = null): Set<Int> = buildSet {
+    for (folder in layout.folders) {
+        if (!folder.large || folder.id == exceptFolderId) continue
+        val anchor = layout.indexOfShortcut(folder.id) ?: continue
+        add(anchor)
+        addAll(largeFolderSatelliteCells(anchor))
+    }
+}
 
 private fun overlaps(a: WidgetPlacement, b: WidgetPlacement) = a.page == b.page &&
     a.column < b.column + b.spanX && b.column < a.column + a.spanX &&
@@ -172,7 +212,8 @@ fun widgetCandidate(layout: HomeLayout, slot: Int, targetIndex: Int, spanX: Int,
     if (spanX !in 1..GRID_COLUMNS || spanY !in 1..GRID_ROWS ||
         candidate.column + spanX > GRID_COLUMNS || candidate.row + spanY > minOf(rows, GRID_ROWS)) return null
     if (layout.widgetPlacements.any { it.slot != slot && overlaps(it, candidate) }) return null
-    if (candidate.coveredIndices().any { layout.slotAt(it) != null }) return null
+    val largeOccupied = largeFolderOwnedAllCells(layout)
+    if (candidate.coveredIndices().any { it in largeOccupied || layout.slotAt(it) != null }) return null
     return candidate
 }
 
@@ -182,9 +223,41 @@ fun widgetCandidate(layout: HomeLayout, slot: Int, targetIndex: Int, spanX: Int,
  */
 fun dropApp(layout: HomeLayout, id: String, target: DropTarget, appRows: Int = MAX_APP_ROWS, dockCapacity: Int = STANDARD_DOCK_SLOTS): HomeLayout {
     if (id.isBlank() || layout.folders.any { id in it.appIds }) return layout
+    val movingLargeFolder = isFolderId(id) && layout.folder(id)?.large == true
     return when (target) {
         is DropTarget.Home -> {
-            val blocked = widgetCells(layout)
+            if (movingLargeFolder) {
+                val targetPage = homeCellPage(target.index)
+                if (targetPage !in 0..layout.pageCount) return layout
+                val local = homeCellLocal(target.index)
+                val pageRows = visibleHomeRows(appRows)
+                val (col, row) = clampLargeFolderAnchor(local % GRID_COLUMNS, local / GRID_COLUMNS, pageRows)
+                val chosenCells = largeFolderAnchorCells(targetPage, col, row)
+                val blocked = fixedBlockedCells(layout) + largeFolderOwnedAllCells(layout, exceptFolderId = id)
+                if (chosenCells.any { it in blocked }) return layout
+                val oldAnchor = layout.indexOfShortcut(id)
+                val slots = layout.slots.toMutableList()
+                while (slots.size <= chosenCells.max()) slots.add(null)
+                if (oldAnchor != null && oldAnchor in slots.indices) slots[oldAnchor] = null
+                val displaced = chosenCells.mapNotNull { idx -> slots.getOrNull(idx)?.also { slots[idx] = null } }
+                val newAnchor = chosenCells.first()
+                slots[newAnchor] = id
+                val reserved = blocked + chosenCells
+                var search = homeCellIndex(targetPage, 0)
+                val limit = HOME_CELLS * (layout.pageCount + 2)
+                for (item in displaced) {
+                    val reuseOld = if (oldAnchor != null && oldAnchor !in reserved && slots.getOrNull(oldAnchor) == null) oldAnchor else -1
+                    val spot = if (reuseOld >= 0) reuseOld else {
+                        while (search < limit && (search in reserved || !homeCellShown(search, appRows) || slots.getOrNull(search) != null)) search++
+                        if (search >= limit) return layout
+                        search++
+                    }
+                    while (slots.size <= spot) slots.add(null)
+                    slots[spot] = item
+                }
+                return layout.copy(slots = slots.dropLastWhile { it == null })
+            }
+            val blocked = fixedBlockedCells(layout)
             val targetPage = homeCellPage(target.index)
             if (targetPage !in -1..layout.pageCount || target.index in blocked) return layout
             if (targetPage == -1) {
@@ -283,11 +356,49 @@ fun dropApp(layout: HomeLayout, id: String, target: DropTarget, appRows: Int = M
                     }
                 }
             }
-            layout.copy(slots = layout.slots.map { it?.takeUnless { app -> app == id } }.dropLastWhile { it == null }, dock = trimmedDock(dock),
+            layout.copy(slots = layout.slots.map { it?.takeUnless { app -> app == id } }.dropLastWhile { it == null }, dock = trimmedDock(dock, dockCapacity), // [FOLIO+]
                 leadingSlots = normalizedLeadingSlots(layout.leadingSlots).map { it?.takeUnless(id::equals) })
         }
         else -> layout
     }
+}
+
+/**
+ * Safely places any apps displaced from a shrinking dock onto the earliest free visible cells across Home pages
+ * (creating a new page if existing pages are full) so apps are NEVER lost into the void (#Step 4 Track 2).
+ */
+fun restoreDisplacedAppsToHome(layout: HomeLayout, displacedIds: List<String>, appRows: Int = MAX_APP_ROWS): HomeLayout {
+    if (displacedIds.isEmpty()) return layout
+    val alreadyPlaced = buildSet {
+        layout.slots.filterNotNull().forEach(::add)
+        layout.leadingSlots.filterNotNull().forEach(::add)
+        layout.dock.filterNotNull().forEach(::add)
+        layout.folders.forEach { f -> f.appIds.forEach(::add) }
+    }
+    val toPlace = displacedIds.filter { it.isNotBlank() && it !in alreadyPlaced }.distinct()
+    if (toPlace.isEmpty()) return layout
+
+    val blocked = fixedBlockedCells(layout)
+    val slots = layout.slots.toMutableList()
+    var searchStart = 0
+    for (appId in toPlace) {
+        var placedAt = -1
+        var probe = searchStart
+        val maxSearch = maxOf(slots.size, HOME_CELLS) + toPlace.size * HOME_CELLS + HOME_CELLS
+        while (probe < maxSearch) {
+            if (homeCellShown(probe, appRows) && probe !in blocked && slots.getOrNull(probe) == null) {
+                placedAt = probe
+                break
+            }
+            probe++
+        }
+        if (placedAt >= 0) {
+            while (slots.size <= placedAt) slots.add(null)
+            slots[placedAt] = appId
+            searchStart = placedAt + 1
+        }
+    }
+    return layout.copy(slots = slots.dropLastWhile { it == null })
 }
 
 /**
@@ -320,9 +431,9 @@ internal fun mergeDockMirror(head: List<String?>, mirror: String?, taken: Set<St
     padded(head) + extra
 }.getOrDefault(head)
 
-fun trimmedDock(dock: List<String?>): List<String?> {
+fun trimmedDock(dock: List<String?>, maxSlots: Int = MAX_DOCK_SLOTS): List<String?> { // [FOLIO+]
     if (dock.size <= MIN_DOCK_SLOTS) return dock
-    val trimmed = dock.take(MAX_DOCK_SLOTS).dropLastWhile { it == null }
+    val trimmed = dock.take(maxSlots).dropLastWhile { it == null }
     return if (trimmed.size >= MIN_DOCK_SLOTS) trimmed else trimmed + List(MIN_DOCK_SLOTS - trimmed.size) { null }
 }
 
@@ -356,7 +467,9 @@ fun placeWidgetPushingApps(layout: HomeLayout, placement: WidgetPlacement, appRo
     val others = layout.widgetPlacements.filterNot { it.slot == placement.slot }
     if (others.any { overlaps(it, placement) }) return null
     val covered = placement.coveredIndices()
-    val blocked = others.flatMapTo(mutableSetOf()) { it.coveredIndices() }
+    val largeOccupied = largeFolderOwnedAllCells(layout)
+    if (covered.any { it in largeOccupied }) return null
+    val blocked = fixedBlockedCells(layout, exceptWidgetSlot = placement.slot)
     val slots = layout.slots.toMutableList()
     val pending = ArrayDeque<String>()
     // A page holds HOME_CELLS cells; the bound stops a layout that has no free cell at all from looping.
@@ -526,7 +639,7 @@ fun migrateSchema5Widgets(widgets: List<Int>): List<WidgetPlacement> = buildList
 fun firstFreeWidgetSpot(layout: HomeLayout, spanX: Int, spanY: Int, startPage: Int = 0, appRows: Int = MAX_APP_ROWS): Pair<Int, Int>? {
     val rows = visibleHomeRows(appRows)
     if (spanX !in 1..GRID_COLUMNS || spanY !in 1..rows) return null
-    val widgetCells = layout.widgetPlacements.flatMapTo(mutableSetOf()) { it.coveredIndices() }
+    val widgetCells = layout.widgetPlacements.flatMapTo(mutableSetOf()) { it.coveredIndices() } + largeFolderOwnedAllCells(layout)
     val pages = (startPage.coerceIn(0, layout.pageCount) until layout.pageCount) + (0 until startPage.coerceIn(0, layout.pageCount)) + layout.pageCount
     for (page in pages) for (row in 0..rows - spanY) for (column in 0..GRID_COLUMNS - spanX) {
         val cells = buildList { repeat(spanY) { y -> repeat(spanX) { x -> add(homeCellIndex(page, (row + y) * GRID_COLUMNS + column + x)) } } }

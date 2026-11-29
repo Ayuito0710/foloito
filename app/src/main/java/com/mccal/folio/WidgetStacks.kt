@@ -1,8 +1,27 @@
 package com.mccal.folio
 
+import androidx.annotation.StringRes
+import androidx.compose.runtime.Immutable
+
+enum class StackSwipeAxis(@StringRes val label: Int) {
+    VERTICAL(R.string.stack_swipe_vertical),
+    HORIZONTAL(R.string.stack_swipe_horizontal);
+
+    companion object {
+        fun parse(raw: String?): StackSwipeAxis = entries.firstOrNull { it.name == raw } ?: VERTICAL
+    }
+}
+
+@Immutable
+data class SmartStackOptions(
+    val smartRotate: Boolean = true,
+    val widgetSuggestions: Boolean = false,
+    val swipeAxis: StackSwipeAxis = StackSwipeAxis.VERTICAL,
+)
+
 /**
  * iOS-style Smart Stacks. A widget placement shows its own widget first; [extras] are further widgets
- * stacked behind it in the same spot (swipe vertically between them). Pure logic, unit-tested.
+ * stacked behind it in the same spot (swipe vertically or horizontally between them). Pure logic, unit-tested.
  *
  * Safety: the widget host deletes any bound widget id that Home doesn't retain, so every stacked id
  * must stay in [retained] for as long as its placement (or the undoable previous layout) exists.
@@ -19,8 +38,24 @@ internal object WidgetStacks {
     fun prune(stacks: Map<Int, List<Int>>, slots: Set<Int>): Map<Int, List<Int>> =
         stacks.filter { (slot, extras) -> slot in slots && extras.isNotEmpty() }
 
+    fun pruneOptions(map: Map<Int, SmartStackOptions>, activeSlots: Set<Int>): Map<Int, SmartStackOptions> =
+        map.filterKeys { it in activeSlots }
+
+    fun optionsFor(map: Map<Int, SmartStackOptions>, slot: Int, defaultRotate: Boolean): SmartStackOptions =
+        map[slot] ?: SmartStackOptions(smartRotate = defaultRotate)
+
     fun add(extras: List<Int>?, primary: Int, id: Int): List<Int> =
         if (id == primary || extras?.contains(id) == true) extras.orEmpty() else extras.orEmpty() + id
+
+    /** Reorders cards inside a stack cleanly, including promoting a card to index 0 as the new primary. */
+    fun move(primary: Int, extras: List<Int>, fromIndex: Int, toIndex: Int): Pair<Int, List<Int>>? {
+        val all = cards(primary, extras)
+        if (fromIndex !in all.indices || toIndex !in all.indices || fromIndex == toIndex) return null
+        val mutable = all.toMutableList()
+        val item = mutable.removeAt(fromIndex)
+        mutable.add(toIndex, item)
+        return mutable.first() to mutable.drop(1)
+    }
 
     /**
      * Removes [id] from a stack. Returns the new primary id and extras, or null when [id] isn't in the
@@ -44,6 +79,7 @@ internal object WidgetStacks {
 /** Stacks and Smart Rotate for Home's widget drawing (provided by LauncherScreen). */
 internal val LocalWidgetStacks = androidx.compose.runtime.compositionLocalOf { emptyMap<Int, List<Int>>() }
 internal val LocalStackRotate = androidx.compose.runtime.compositionLocalOf { true }
+internal val LocalWidgetStackOptions = androidx.compose.runtime.compositionLocalOf { emptyMap<Int, SmartStackOptions>() }
 
 /** Size of a widget on the Today View's two-column grid. */
 enum class TodaySize(@androidx.annotation.StringRes val label: Int, val columns: Int, val rows: Int) {

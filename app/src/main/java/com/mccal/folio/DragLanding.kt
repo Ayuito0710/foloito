@@ -49,13 +49,20 @@ internal class DragLanding {
     fun heldAt(pointer: Offset) = pointer - grab
 
     /** How much of the lift is showing, 0 to 1, for the shadow. */
-    fun liftProgress() = ((scale.value - 1f) / (PressFeedback.LIFT - 1f)).coerceIn(0f, 1f)
+    fun liftProgress() = ((scale.value - 1f) / (HoldGestureTransitions.DRAG_ICON_SCALE - 1f)).coerceIn(0f, 1f)
 
     /**
      * A drag started. Uses the pass only when it is on and the app's icon is on screen to start from (Home or the dock);
      * anything else (a folder, a widget, an app pulled out of the Library or a folder) keeps the drag as it was.
      */
-    fun begin(scope: CoroutineScope, appId: String?, pointer: Offset, pass: Boolean, reduceMotion: Boolean) {
+    fun begin(
+        scope: CoroutineScope,
+        appId: String?,
+        pointer: Offset,
+        pass: Boolean,
+        reduceMotion: Boolean,
+        startScale: Float = 1f,
+    ) {
         flight?.cancel(); flyingId = null
         val icon = if (pass && appId != null) iconTopLeft(appId) else null
         lifted = icon != null
@@ -64,8 +71,8 @@ internal class DragLanding {
         size = IconBounds.of(appId!!)!!.width().toFloat()
         grab = pointer - icon
         scope.launch {
-            fade.snapTo(1f); scale.snapTo(1f)
-            if (!reduceMotion) scale.animateTo(PressFeedback.LIFT, FolioMotion.spring(FolioMotion.Quick))
+            fade.snapTo(1f); scale.snapTo(startScale)
+            if (!reduceMotion) scale.animateTo(HoldGestureTransitions.DRAG_ICON_SCALE, FolioMotion.spring(FolioMotion.DragLift))
         }
     }
 
@@ -139,7 +146,7 @@ internal class BounceFlight(start: Offset, velocity: Offset) {
         private set
 
     fun step(target: Offset, seconds: Float, speed: Float): Offset {
-        val (damping, stiffness) = FolioMotion.Bounce
+        val (damping, stiffness) = FolioMotion.DragDropSnap
         val k = stiffness * speed
         val c = 2f * damping * sqrt(k)
         repeat(SUBSTEPS) {

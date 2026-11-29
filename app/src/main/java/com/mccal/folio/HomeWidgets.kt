@@ -70,6 +70,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import kotlin.math.roundToInt
 import androidx.compose.ui.graphics.Brush
@@ -101,6 +104,10 @@ import kotlinx.coroutines.withContext
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
+import com.folioplus.fork.glass.GlassSurfaceKind
+import com.folioplus.fork.glass.GlassSurfaceRole
+import com.folioplus.fork.glass.LiquidGlassSurface
+
 /**
  * Holding a built-in widget where nothing around it takes the hold: the Today View, where it starts editing. Null on
  * Home, whose own long press picks the widget up or opens its options.
@@ -117,17 +124,49 @@ internal fun Modifier.widgetTap(onClick: () -> Unit): Modifier {
 @Composable
 internal fun GlassCard(modifier: Modifier = Modifier, onClick: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     val look = LocalGlassLook.current
-    Surface(modifier.fillMaxSize().clip(RoundedCornerShape(FolioRadius.PANEL.dp)).widgetTap(onClick),
-        color = Glass.copy(alpha = look.widget), shape = RoundedCornerShape(FolioRadius.PANEL.dp),
-        border = if (look.outline > 0f) androidx.compose.foundation.BorderStroke(1.dp, look.outlineColor) else null) {
-        // Like iOS widgets, the whole card scales with its size, so a narrower column (the Today View beside
-        // Home in portrait) shrinks the text instead of clipping it.
-        BoxWithConstraints {
-            val scale = (minOf(maxWidth, maxHeight) / 150.dp).coerceIn(.6f, 1f)
-            val density = LocalDensity.current
-            // A11Y-13: a card never grows, so its text follows the system font scale only to 130% (at 200% "LOCAL TIME" wrapped and the day line was squeezed away).
-            CompositionLocalProvider(LocalDensity provides androidx.compose.ui.unit.Density(density.density * scale, minOf(density.fontScale, GLANCE_MAX_FONT_SCALE))) {
-                Column(Modifier.fillMaxSize().padding(FolioSpace.LARGE.dp), verticalArrangement = Arrangement.SpaceBetween, content = content)
+    val baseLiquid = com.folioplus.fork.glass.LocalLiquidGlassLook.current
+    val glassEnabled = com.folioplus.fork.core.ForkFeatureFlags.SIDEBAR_CONTINUOUS_SCROLL_AND_CAPSULE
+    val resolvedWidgetLook = if (glassEnabled) { // [FOLIO+]
+        val syncedExpected = com.folioplus.fork.glass.LiquidGlassLook.syncedFrostValue(baseLiquid.level)
+        val widgetLevel = if (kotlin.math.abs(look.widget - syncedExpected) < 0.02f || (baseLiquid.level <= 0.02f && kotlin.math.abs(look.widget - 0.26f) < 0.005f)) {
+            baseLiquid.level
+        } else {
+            com.folioplus.fork.glass.LiquidGlassLook.levelFromFrost(look.widget)
+        }
+        val outlineCustomized = !LocalSolidGlass.current && kotlin.math.abs(look.outline - .16f) > .005f
+        val widgetCustomized = kotlin.math.abs(widgetLevel - baseLiquid.level) >= 0.02f || outlineCustomized
+        if (!widgetCustomized) null else com.folioplus.fork.glass.LiquidGlassLook.resolve(
+            level = widgetLevel,
+            onLight = baseLiquid.onLight,
+            solid = LocalSolidGlass.current,
+            baseTintColor = if (baseLiquid.baseColor != FolioColors.SurfaceCard && baseLiquid.baseColor != FolioColors.SecondaryBackground && baseLiquid.baseColor != FolioColors.FrostBase) baseLiquid.baseColor else null,
+            outlineAlphaOverride = if (outlineCustomized) look.outline else null,
+            surfaceKind = GlassSurfaceKind.HOME_WIDGET,
+        )
+    } else null
+    Surface(
+        modifier.fillMaxSize().clip(RoundedCornerShape(FolioRadius.PANEL.dp)).widgetTap(onClick),
+        color = if (glassEnabled) Color.Transparent else Glass.copy(alpha = look.widget),
+        shape = RoundedCornerShape(FolioRadius.PANEL.dp),
+        border = if (glassEnabled) null else androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = look.outline)),
+    ) {
+        LiquidGlassSurface(
+            role = GlassSurfaceRole.HOME_WALLPAPER_GLASS,
+            surfaceKind = GlassSurfaceKind.HOME_WIDGET,
+            cornerRadius = FolioRadius.PANEL.dp,
+            look = resolvedWidgetLook,
+            enabled = glassEnabled,
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            // Like iOS widgets, the whole card scales with its size, so a narrower column (the Today View beside
+            // Home in portrait) shrinks the text instead of clipping it.
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val scale = (minOf(maxWidth, maxHeight) / 150.dp).coerceIn(.6f, 1f)
+                val density = LocalDensity.current
+                // A11Y-13: a card never grows, so its text follows the system font scale only to 130% (at 200% "LOCAL TIME" wrapped and the day line was squeezed away).
+                CompositionLocalProvider(LocalDensity provides androidx.compose.ui.unit.Density(density.density * scale, minOf(density.fontScale, GLANCE_MAX_FONT_SCALE))) {
+                    Column(Modifier.fillMaxSize().padding(FolioSpace.LARGE.dp), verticalArrangement = Arrangement.SpaceBetween, content = content)
+                }
             }
         }
     }
@@ -140,44 +179,70 @@ internal fun currentTime(): LocalDateTime {
 }
 
 @Composable
+internal fun homeGlassTextShadow(): Shadow? {
+    val liquid = com.folioplus.fork.glass.LocalLiquidGlassLook.current
+    val settings = LocalDuolioLiquidGlassSettings.current
+    val wallpaperLuminance = LocalWallpaperLuminance.current
+    val darkInk = LocalHomeInk.current.dark
+    val density = LocalDensity.current.density
+    return remember(liquid.level, settings.tintAmount, wallpaperLuminance, darkInk, density) {
+        if (wallpaperLuminance > 0.75f && !darkInk) {
+            DuolioPrismalResolver.resolve(
+                settings = settings,
+                darkTheme = false,
+                reduceMotion = true,
+                wallpaperLuminance = wallpaperLuminance,
+            ).ambientTextShadow
+        } else {
+            FolioGlass.ambientTextShadow(settings.tintAmount, darkInk, density)
+        }
+    }
+}
+
+@Composable
 internal fun ClockCard(onClick: () -> Unit) {
     val clockWidgetTapToOpenLabel = stringResource(R.string.clock_widget_tap_to_open)
     val time = currentTime()
     val format = if (android.text.format.DateFormat.is24HourFormat(LocalContext.current)) "HH:mm" else "h:mm"
+    val opticalShadow = homeGlassTextShadow()
     GlassCard(onClick = onClick) {
         Text(stringResource(R.string.local_time), color = LocalHomeInk.current.secondary, fontSize = FolioType.CAPTION.sp, fontWeight = FontWeight.SemiBold, letterSpacing = .6.sp,
+            style = TextStyle(shadow = opticalShadow),
             modifier = Modifier.semantics { contentDescription = clockWidgetTapToOpenLabel })
         Text(time.format(DateTimeFormatter.ofPattern(format)), color = LocalHomeInk.current.primary, fontWeight = FontWeight.SemiBold, fontSize = 34.sp, maxLines = 1,
-            style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"))
-        Text(time.format(DateTimeFormatter.ofPattern(if (format == "HH:mm") "EEE" else "a · EEE")), color = LocalHomeInk.current.secondary, fontSize = FolioType.GROUP_LABEL.sp, fontWeight = FontWeight.Medium)
+            style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum", shadow = opticalShadow))
+        Text(time.format(DateTimeFormatter.ofPattern(if (format == "HH:mm") "EEE" else "a · EEE")), color = LocalHomeInk.current.secondary, fontSize = FolioType.GROUP_LABEL.sp, fontWeight = FontWeight.Medium,
+            style = TextStyle(shadow = opticalShadow))
     }
 }
 
 @Composable
 internal fun DateCard(onClick: () -> Unit) {
     val date = currentTime()
+    val opticalShadow = homeGlassTextShadow()
     GlassCard(onClick = onClick) {
         Text(date.format(DateTimeFormatter.ofPattern("EEEE")).uppercase(), color = LocalHomeInk.current.secondary, fontSize = FolioType.CAPTION.sp,
-            fontWeight = FontWeight.Bold, letterSpacing = .6.sp, maxLines = 1)
-        Text(date.dayOfMonth.toString(), color = LocalHomeInk.current.primary, fontWeight = FontWeight.SemiBold, fontSize = 44.sp, lineHeight = 46.sp)
-        Text(date.format(DateTimeFormatter.ofPattern("MMMM")), color = LocalHomeInk.current.secondary, fontSize = FolioType.GROUP_LABEL.sp, fontWeight = FontWeight.Medium)
+            fontWeight = FontWeight.Bold, letterSpacing = .6.sp, maxLines = 1, style = TextStyle(shadow = opticalShadow))
+        Text(date.dayOfMonth.toString(), color = LocalHomeInk.current.primary, fontWeight = FontWeight.SemiBold, fontSize = 44.sp, lineHeight = 46.sp, style = TextStyle(shadow = opticalShadow))
+        Text(date.format(DateTimeFormatter.ofPattern("MMMM")), color = LocalHomeInk.current.secondary, fontSize = FolioType.GROUP_LABEL.sp, fontWeight = FontWeight.Medium, style = TextStyle(shadow = opticalShadow))
     }
 }
 
 @Composable
 internal fun ExpandedCard(onClick: () -> Unit) {
     val date = currentTime()
+    val opticalShadow = homeGlassTextShadow()
     GlassCard(onClick = onClick) {
         Column {
-            Text(date.format(DateTimeFormatter.ofPattern("EEEE")), color = LocalHomeInk.current.primary, fontSize = 22.sp)
-            Text(date.format(DateTimeFormatter.ofPattern(stringResource(R.string.mmmm_d))), color = LocalHomeInk.current.secondary, fontSize = FolioType.CALLOUT.sp)
+            Text(date.format(DateTimeFormatter.ofPattern("EEEE")), color = LocalHomeInk.current.primary, fontSize = 22.sp, style = TextStyle(shadow = opticalShadow))
+            Text(date.format(DateTimeFormatter.ofPattern(stringResource(R.string.mmmm_d))), color = LocalHomeInk.current.secondary, fontSize = FolioType.CALLOUT.sp, style = TextStyle(shadow = opticalShadow))
         }
         Column {
             Icon(Icons.Rounded.Widgets, null, tint = LocalHomeInk.current.primary, modifier = Modifier.size(32.dp))
             Spacer(Modifier.height(16.dp))
-            Text(stringResource(R.string.a_little_more_room), color = LocalHomeInk.current.primary, fontSize = FolioType.TITLE.sp, lineHeight = 32.sp, fontWeight = FontWeight.Light)
+            Text(stringResource(R.string.a_little_more_room), color = LocalHomeInk.current.primary, fontSize = FolioType.TITLE.sp, lineHeight = 32.sp, fontWeight = FontWeight.Light, style = TextStyle(shadow = opticalShadow))
             Spacer(Modifier.height(12.dp))
-            Text(stringResource(R.string.add_a_calendar_photos_or_another_widget), color = LocalHomeInk.current.secondary, fontSize = FolioType.COMPACT.sp)
+            Text(stringResource(R.string.add_a_calendar_photos_or_another_widget), color = LocalHomeInk.current.secondary, fontSize = FolioType.COMPACT.sp, style = TextStyle(shadow = opticalShadow))
             Spacer(Modifier.height(20.dp))
             FolioButton(stringResource(R.string.add_widget), onClick, style = FolioButtonStyle.TONAL, icon = Icons.Rounded.Add)
         }
@@ -375,56 +440,108 @@ internal object SmartRotateClock {
 
 @Composable
 internal fun SmartStack(cards: List<Int>, slot: Int, controller: WidgetController, modifier: Modifier, onAdd: () -> Unit) {
-    val pager = androidx.compose.foundation.pager.rememberPagerState(pageCount = { cards.size })
-    val rotate = LocalStackRotate.current
+    val defaultRotate = LocalStackRotate.current
+    val stackOpts = LocalWidgetStackOptions.current[slot] ?: SmartStackOptions(smartRotate = defaultRotate)
+    val rotate = stackOpts.smartRotate
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val homeApps = LocalHomeApps.current
+    val effectiveCards = remember(cards, stackOpts.widgetSuggestions, IslandListenerService.activity) {
+        if (!stackOpts.widgetSuggestions) cards
+        else when {
+            MUSIC_WIDGET !in cards && IslandListenerService.activity != null -> cards + MUSIC_WIDGET
+            UP_NEXT_WIDGET !in cards -> cards + UP_NEXT_WIDGET
+            else -> cards
+        }
+    }
+    val pager = androidx.compose.foundation.pager.rememberPagerState(pageCount = { effectiveCards.size })
     val haptic = LocalHapticFeedback.current
     var lastSettled by remember { mutableIntStateOf(0) }
     LaunchedEffect(pager.settledPage) {
         if (pager.settledPage != lastSettled) haptic.perform(FolioHaptic.Step)
         lastSettled = pager.settledPage
     }
-    // Smart Rotate, like iOS: every 15 minutes the stack moves to the widget that matters now: an event starting
-    // within the hour for Up Next, or an app you usually open around this time for its widget.
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val homeApps = LocalHomeApps.current
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    // When the stack last looked, on a clock that keeps running while Home is away, so a resume picks up the wait
-    // where it was instead of starting 15 minutes over (W-3: before, opening any app reset it and it rarely fired).
-    // Kept per stack outside this composable: swiping several pages away drops the page from the pager, and a remembered
-    // value would go with it and start the wait over on return.
-    LaunchedEffect(rotate, cards, lifecycleOwner) {
-        // Only while Home is in front: a stack that rotates behind another app burns a read of usage stats and the
-        // calendar for a screen nobody is looking at (DYN-15).
+    LaunchedEffect(rotate, effectiveCards, lifecycleOwner) {
         if (rotate) lifecycleOwner.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) { while (true) {
             delay(Suggestions.smartRotateWait(android.os.SystemClock.elapsedRealtime(), SmartRotateClock.lastCheck(slot, android.os.SystemClock.elapsedRealtime())))
             SmartRotateClock.record(slot, android.os.SystemClock.elapsedRealtime())
             val relevance = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 val apps = Suggestions.packageRelevance(context, homeApps.apps)
                 val soon = UpNext.events(context, limit = 1).firstOrNull()?.let { !it.allDay && it.begin - System.currentTimeMillis() in 0..60 * 60_000L } == true
-                cards.map { id -> when {
+                effectiveCards.map { id -> when {
                     id == UP_NEXT_WIDGET -> if (soon) 5.0 else 0.0
+                    id == MUSIC_WIDGET -> if (IslandListenerService.activity != null) 4.0 else 0.0
                     id >= 0 -> controller.manager.getAppWidgetInfo(id)?.provider?.packageName?.let { apps[it] } ?: 0.0
                     else -> 0.0
                 } }
             }
             val pick = Suggestions.smartStackPick(relevance, pager.currentPage)
+                ?: if (effectiveCards.size > 1) (pager.currentPage + 1) % effectiveCards.size else null
             if (pick != null && !pager.isScrollInProgress) pager.animateScrollToPage(pick)
         }
     } }
     var dotsVisible by remember { mutableStateOf(false) }
     LaunchedEffect(pager.isScrollInProgress) { if (pager.isScrollInProgress) dotsVisible = true else { delay(1_200); dotsVisible = false } }
+    val horizontalIsolator = remember(pager) {
+        object : NestedScrollConnection {
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset = Offset(available.x, 0f)
+        }
+    }
     Box(modifier) {
-        androidx.compose.foundation.pager.VerticalPager(pager, Modifier.fillMaxSize().clip(RoundedCornerShape(FolioRadius.PANEL.dp)),
-            key = { cards[it] }, beyondViewportPageCount = 0) { page ->
-            val card = cards[page]
-            WidgetSlot(card, slot, controller, Modifier.fillMaxSize(), onAdd) { BuiltinWidgetCard(card, slot, opensApp = true, onAdd = onAdd) }
+        val pagerClip = Modifier.fillMaxSize().clip(RoundedCornerShape(FolioRadius.PANEL.dp))
+        if (stackOpts.swipeAxis == StackSwipeAxis.HORIZONTAL) {
+            HorizontalPager(
+                state = pager,
+                modifier = pagerClip.nestedScroll(horizontalIsolator),
+                flingBehavior = androidx.compose.foundation.pager.PagerDefaults.flingBehavior(
+                    state = pager,
+                    snapAnimationSpec = DuolioGlassMotion.liquidSpring(),
+                ),
+                key = { effectiveCards[it] },
+                beyondViewportPageCount = 0,
+            ) { page ->
+                val card = effectiveCards[page]
+                WidgetSlot(card, slot, controller, Modifier.fillMaxSize(), onAdd) { BuiltinWidgetCard(card, slot, opensApp = true, onAdd = onAdd) }
+            }
+        } else {
+            androidx.compose.foundation.pager.VerticalPager(
+                state = pager,
+                modifier = pagerClip,
+                flingBehavior = androidx.compose.foundation.pager.PagerDefaults.flingBehavior(
+                    state = pager,
+                    snapAnimationSpec = DuolioGlassMotion.liquidSpring(),
+                ),
+                key = { effectiveCards[it] },
+                beyondViewportPageCount = 0,
+            ) { page ->
+                val card = effectiveCards[page]
+                WidgetSlot(card, slot, controller, Modifier.fillMaxSize(), onAdd) { BuiltinWidgetCard(card, slot, opensApp = true, onAdd = onAdd) }
+            }
         }
         val dotsAlpha by animateFloatAsState(if (dotsVisible) 1f else 0f, label = "stack dots")
-        Column(Modifier.align(Alignment.CenterEnd).padding(end = 5.dp).alpha(dotsAlpha)
-            .background(Color.Black.copy(alpha = .28f), RoundedCornerShape(50)).padding(horizontal = 3.dp, vertical = 5.dp),
-            verticalArrangement = Arrangement.spacedBy(FolioSpace.TINY.dp)) {
-            repeat(cards.size) { index ->
-                Box(Modifier.size(5.dp).background(Color.White.copy(alpha = if (index == pager.currentPage) 1f else .4f), CircleShape))
+        if (stackOpts.swipeAxis == StackSwipeAxis.HORIZONTAL) {
+            Row(
+                Modifier.align(Alignment.BottomCenter).padding(bottom = 5.dp).alpha(dotsAlpha)
+                    .background(Color.Black.copy(alpha = .28f), RoundedCornerShape(50)).padding(horizontal = 5.dp, vertical = 3.dp),
+                horizontalArrangement = Arrangement.spacedBy(FolioSpace.TINY.dp),
+            ) {
+                repeat(effectiveCards.size) { index ->
+                    Box(Modifier.size(5.dp).background(Color.White.copy(alpha = if (index == pager.currentPage) 1f else .4f), CircleShape))
+                }
+            }
+        } else {
+            Column(
+                Modifier.align(Alignment.CenterEnd).padding(end = 5.dp).alpha(dotsAlpha)
+                    .background(Color.Black.copy(alpha = .28f), RoundedCornerShape(50)).padding(horizontal = 3.dp, vertical = 5.dp),
+                verticalArrangement = Arrangement.spacedBy(FolioSpace.TINY.dp),
+            ) {
+                repeat(effectiveCards.size) { index ->
+                    Box(Modifier.size(5.dp).background(Color.White.copy(alpha = if (index == pager.currentPage) 1f else .4f), CircleShape))
+                }
             }
         }
     }

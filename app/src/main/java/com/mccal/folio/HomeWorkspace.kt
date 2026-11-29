@@ -49,6 +49,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.rememberGraphicsLayer
@@ -100,6 +101,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
+import com.folioplus.fork.glass.GlassSurfaceKind // [FOLIO+]
+import com.folioplus.fork.glass.GlassSurfaceRole // [FOLIO+]
+import com.folioplus.fork.glass.LiquidGlassSurface // [FOLIO+]
 
 @Composable
 internal fun ExpandedWorkspace(
@@ -132,14 +136,22 @@ internal fun ExpandedWorkspace(
     onActions: (AppEntry) -> Unit,
     onWidget: (Int) -> Unit,
     onFolder: (String) -> Unit,
+    onFolderLongPress: (String) -> Unit = {},
+    onShrinkFolder: (String) -> Unit = {},
     onEmptyWidget: (Int) -> Unit,
     onMove: (String, Int) -> Unit = { _, _ -> },
     /** Back swipe progress over the App Library (predictive back), 0–1. */
     libraryBack: () -> Float = { 0f },
     /** Where the App Library was left, kept by Home across a fold or an unfold. */
     libraryPlace: LibraryPlace? = null,
+    appLibraryStyle: AppLibraryStyle = AppLibraryStyle.IOS_CATEGORIES,
+    onAppLibraryStyleChange: (AppLibraryStyle) -> Unit = {},
+    onOpenCategoryManager: () -> Unit = {},
+    onExitLaunchpad: () -> Unit = {},
+    onCanvasBounds: (Int, androidx.compose.ui.geometry.Rect) -> Unit = { _, _ -> },
     /** A tap on the message Home shows when apps or the layout couldn't be loaded. */
     onProblem: () -> Unit,
+    editControlsOnRail: Boolean = false,
 ) {
     val density = LocalDensity.current
     val viewportWidth = motion.pageWidth
@@ -221,7 +233,10 @@ internal fun ExpandedWorkspace(
                             -1, state, previewSlots, previewLeadingSlots, previewWidgetPlacements, appsById, geometry, contentHeight, bottomSpace,
                             widgets, drag, target, insertionTarget, showLargeWidget = true,
                             onLaunch = onLaunchFrom, onActions = onActions, onWidget = onWidget,
-                            onFolder = onFolder, onEmptyWidget = onEmptyWidget, onMove = onMove, onProblem = onProblem,
+                            onFolder = onFolder, onFolderLongPress = onFolderLongPress, onShrinkFolder = onShrinkFolder,
+                            onEmptyWidget = onEmptyWidget, onMove = onMove, onProblem = onProblem,
+                            onCanvasBounds = onCanvasBounds,
+                            editControlsOnRail = editControlsOnRail,
                             modifier = Modifier,
                         )
                     }
@@ -239,9 +254,13 @@ internal fun ExpandedWorkspace(
                             widgets, drag, target, insertionTarget, showLargeWidget = page > 0,
                             onLaunch = onLaunchFrom, onActions = onActions, onWidget = onWidget,
                             onFolder = onFolder,
+                            onFolderLongPress = onFolderLongPress,
+                            onShrinkFolder = onShrinkFolder,
                             onEmptyWidget = onEmptyWidget,
                             onMove = onMove,
                             onProblem = onProblem,
+                            onCanvasBounds = onCanvasBounds,
+                            editControlsOnRail = editControlsOnRail,
                         )
                     }
                 }
@@ -257,7 +276,11 @@ internal fun ExpandedWorkspace(
                             .graphicsLayer { val b = libraryBack(); scaleX = 1f - .14f * b; scaleY = scaleX; alpha = 1f - .35f * b; translationX = size.width * .08f * b }
                             .padding(start = FolioSpace.LARGE.dp, top = FolioSpace.LARGE.dp, bottom = bottomSpace)
                             .testTag("library-page"),
-                        drag = drag, page = visibleHomePages, onLaunchFrom = onLaunchFrom, onTurnOnWork = onTurnOnWork, place = libraryPlace)
+                        drag = drag, page = visibleHomePages, onLaunchFrom = onLaunchFrom, onTurnOnWork = onTurnOnWork, place = libraryPlace,
+                        appLibraryStyle = appLibraryStyle, onAppLibraryStyleChange = onAppLibraryStyleChange,
+                        appCategoryConfig = state.customCategories,
+                        onOpenCategoryManager = onOpenCategoryManager,
+                        onExitLaunchpad = onExitLaunchpad)
                 }
             }
         }
@@ -284,11 +307,15 @@ internal fun HomePagePane(
     onActions: (AppEntry) -> Unit,
     onWidget: (Int) -> Unit,
     onFolder: (String) -> Unit,
+    onFolderLongPress: (String) -> Unit = {},
+    onShrinkFolder: (String) -> Unit = {},
     onEmptyWidget: (Int) -> Unit = {},
     /** Moves an app or folder by a number of cells (TalkBack actions and Alt+arrow keys; no dragging needed). */
     onMove: (String, Int) -> Unit = { _, _ -> },
     /** A tap on the message Home shows when apps or the layout couldn't be loaded. */
     onProblem: () -> Unit,
+    onCanvasBounds: (Int, androidx.compose.ui.geometry.Rect) -> Unit = { _, _ -> },
+    editControlsOnRail: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val homeOptionsLabel = stringResource(R.string.home_options)
@@ -352,7 +379,14 @@ internal fun HomePagePane(
         // Unfolded, the bar is at the top too and the grid gives way by the little the pills need beyond the free strip.
         // The upright unfolded window keeps its grid clear of the bar's corners, so there the bar needs no room at all.
         val besideGrid = jiggleBarBesideGrid(geometry.horizontalDock, geometry.dockBesideRail, geometry.homeWidth, geometry.gridWidth, LocalDensity.current.fontScale)
-        val editRoom by animateDpAsState(if (roomWanted) jiggleBarRoom(((if (geometry.expanded) JIGGLE_BAR_BOTTOM_UNFOLDED + (JIGGLE_BAR_LIFT - edit.barLift) else JIGGLE_BAR_BOTTOM) + edit.barExtra).value, geometry.contentTop, besideGrid).dp else 0.dp, label = "jiggle room")
+        val editRoom by animateDpAsState(
+            computeEditRoomDp(
+                editActive = roomWanted,
+                editControlsOnRail = editControlsOnRail,
+                rawRoomDp = jiggleBarRoom(((if (geometry.expanded) JIGGLE_BAR_BOTTOM_UNFOLDED + (JIGGLE_BAR_LIFT - edit.barLift) else JIGGLE_BAR_BOTTOM) + edit.barExtra).value, geometry.contentTop, besideGrid),
+            ).dp,
+            label = "jiggle room",
+        )
         // The page was pushed down by the edit room, so its last row would sit under the page controls at rest. The page gets that much
         // more height (the controls below are small in edit mode), instead of a bottom row cut off until you scroll.
         Column(Modifier.layout { measurable, constraints ->
@@ -368,9 +402,14 @@ internal fun HomePagePane(
             SharedHomeGrid(page, state.homeSlots, state.leadingSlots, previewSlots, previewLeadingSlots, previewWidgetPlacements,
                 appsById, geometry.copy(iconSize = pageIcon), pageLabels, widgets, drag, target,
                 folders = state.folders, onLaunch = onLaunch, onActions = onActions, onWidget = onWidget,
-                onFolder = onFolder, onEmptyWidget = onEmptyWidget, onMove = onMove,
+                onFolder = onFolder, onFolderLongPress = onFolderLongPress, onShrinkFolder = onShrinkFolder,
+                onEmptyWidget = onEmptyWidget, onMove = onMove,
                 onEmptyDoubleTap = if (doubleTapAction == FolioAction.NONE) null else ({ FolioActions.run(context, doubleTapAction) }),
-                tabletop = TweakOptions.on(state.tweakOptions, DUET_ID, "tabletop"))
+                tabletop = TweakOptions.on(state.tweakOptions, DUET_ID, "tabletop"),
+                placementMode = state.homePlacementMode,
+                subgridOffsets = state.subgridItemOffsets,
+                freeformPositions = state.freeformPositions,
+                onCanvasBounds = { onCanvasBounds(page, it) })
             if (!state.homeReady) LinearProgressIndicator(Modifier.fillMaxWidth().padding(FolioSpace.LARGE.dp))
             if (state.error != null) Text(state.error, color = Color.White,
                 modifier = Modifier.clickable(role = androidx.compose.ui.semantics.Role.Button, onClickLabel = stringResource(R.string.fix_saved_layout), onClick = onProblem)
@@ -380,12 +419,48 @@ internal fun HomePagePane(
 }
 
 @Composable
-internal fun CircleControl(icon: ImageVector, label: String, tag: String, visualSize: Dp, action: () -> Unit) {
-    IconButton(onClick = action, modifier = Modifier.size(visualSize.coerceAtLeast(48.dp)).testTag(tag)) {
-        Box(Modifier.size(visualSize).testTag("$tag-visual").background(Glass.copy(alpha = .22f), CircleShape)
-            .border(1.dp, Color.White.copy(alpha = .25f), CircleShape), contentAlignment = Alignment.Center) {
-            // Home's ink, not fixed white: on a light surface a white icon on light glass vanished (27 Oct sweep, F03 follow-up).
-            Icon(icon, label, tint = LocalHomeInk.current.primary, modifier = Modifier.size(22.dp))
+internal fun CircleControl(
+    icon: ImageVector,
+    label: String,
+    tag: String,
+    visualSize: Dp,
+    enabled: Boolean = true,
+    action: () -> Unit,
+) {
+    val glassEnabled = com.folioplus.fork.core.ForkFeatureFlags.SIDEBAR_CONTINUOUS_SCROLL_AND_CAPSULE
+    val press = remember { MutableInteractionSource() }
+    IconButton(
+        onClick = action,
+        enabled = enabled,
+        interactionSource = press,
+        modifier = Modifier.size(visualSize.coerceAtLeast(44.dp)).testTag(tag),
+    ) {
+        if (glassEnabled) {
+            LiquidGlassSurface(
+                role = GlassSurfaceRole.HOME_WALLPAPER_GLASS,
+                surfaceKind = GlassSurfaceKind.HOME_PILL,
+                cornerRadius = visualSize / 2,
+                modifier = Modifier.size(visualSize)
+                    .liquidGlassSquish(press, intensity = 1.0f)
+                    .testTag("$tag-visual")
+                    .graphicsLayer { alpha = if (enabled) 1f else 0.38f },
+            ) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    // Home's ink, not fixed white: on a light surface a white icon on light glass vanished (27 Oct sweep, F03 follow-up).
+                    Icon(icon, label, tint = LocalHomeInk.current.primary, modifier = Modifier.size(20.dp))
+                }
+            }
+        } else {
+            Box(
+                Modifier.size(visualSize).testTag("$tag-visual")
+                    .graphicsLayer { alpha = if (enabled) 1f else 0.38f }
+                    .background(Glass.copy(alpha = .22f), CircleShape)
+                    .border(1.dp, Color.White.copy(alpha = .25f), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                // Home's ink, not fixed white: on a light surface a white icon on light glass vanished (27 Oct sweep, F03 follow-up).
+                Icon(icon, label, tint = LocalHomeInk.current.primary, modifier = Modifier.size(20.dp))
+            }
         }
     }
 }
@@ -409,11 +484,17 @@ internal fun SharedHomeGrid(
     onActions: (AppEntry) -> Unit,
     onWidget: (Int) -> Unit,
     onFolder: (String) -> Unit,
+    onFolderLongPress: (String) -> Unit = {},
+    onShrinkFolder: (String) -> Unit = {},
     onEmptyWidget: (Int) -> Unit,
     onMove: (String, Int) -> Unit = { _, _ -> },
     /** The Double Tap action, for empty cells: each cell takes its own taps, so the page behind never sees them. */
     onEmptyDoubleTap: (() -> Unit)? = null,
     tabletop: Boolean = false,
+    placementMode: HomePlacementMode = HomePlacementMode.GRID,
+    subgridOffsets: Map<String, SubgridOffset> = emptyMap(),
+    freeformPositions: Map<String, FreeformCoord> = emptyMap(),
+    onCanvasBounds: (androidx.compose.ui.geometry.Rect) -> Unit = {},
 ) {
     val rowHeight = geometry.rowHeight
     val edit = LocalHomeEdit.current
@@ -440,8 +521,19 @@ internal fun SharedHomeGrid(
     val pending = widgets.pendingPlacement?.takeIf { it.page == page }
     val pendingIsReplacement = pending != null && widgetPlacements.any { it.slot == pending.slot }
     val pageWidgets = widgetPlacements.filter { it.page == page } + listOfNotNull(pending?.takeUnless { pendingIsReplacement })
-    // Cells under a widget take no app, so they get no empty-cell hint during a drag (it showed through the widget).
-    val widgetCells = remember(pageWidgets) { pageWidgets.flatMapTo(mutableSetOf()) { it.coveredIndices() } }
+    // Cells under a widget or 2x2 large folder take no app, so they get no empty-cell hint during a drag.
+    val largeFolderCells = remember(folders, savedSlots, savedLeadingSlots, page) {
+        buildSet {
+            for (folder in folders) {
+                if (!folder.large) continue
+                val anchor = savedIndexOf(folder.id) ?: continue
+                if (homeCellPage(anchor) == page) addAll(largeFolderSatelliteCells(anchor))
+            }
+        }
+    }
+    val widgetCells = remember(pageWidgets, largeFolderCells) {
+        pageWidgets.flatMapTo(mutableSetOf()) { it.coveredIndices() } + largeFolderCells
+    }
     // More rows: the rows Home shows, or more where apps or widgets already sit lower; cells past them aren't drawn.
     val shownRows = shownHomeRows(geometry.appRows, pageRange.map { previewAt(it) ?: savedAt(it) }, pageWidgets)
     // The retained overflow widget (stored under the grid) draws right after the shown rows.
@@ -474,6 +566,9 @@ internal fun SharedHomeGrid(
     val iconSize by animateFloatAsState(geometry.iconSize,
         if (layoutSettling) FolioMotion.spring<Float>(FolioMotion.Snap) else androidx.compose.animation.core.snap<Float>(), label = "home icon size")
     var gridTopDp by remember { mutableFloatStateOf(0f) }
+    var canvasWidthPx by remember { mutableFloatStateOf(0f) }
+    var canvasHeightPx by remember { mutableFloatStateOf(0f) }
+    var canvasOriginRoot by remember { mutableStateOf(Offset.Zero) }
     val fold = hinge?.let { h -> with(density) {
         foldDisplacement(cells, renderedRows, gridTopDp, h.startPx.toDp().value, h.endPx.toDp().value, widgetRows)
     } }
@@ -484,7 +579,45 @@ internal fun SharedHomeGrid(
     fun rowTop(row: Int) = cells.y(row) + if (row >= foldRow) foldShift else 0f
     CompositionLocalProvider(LocalHomeIconSize provides geometry.iconSize) {
     Box(Modifier.fillMaxWidth().height((cells.height(renderedRows) + foldShift).dp)
-        .onGloballyPositioned { gridTopDp = with(density) { it.boundsInWindow().top.toDp().value } }) {
+        .onGloballyPositioned { coords ->
+            gridTopDp = with(density) { coords.boundsInWindow().top.toDp().value }
+            val r = coords.boundsInRoot()
+            canvasOriginRoot = r.topLeft
+            canvasWidthPx = r.width
+            canvasHeightPx = r.height
+            onCanvasBounds(r)
+        }) {
+        if (drag.active && drag.moved && placementMode == HomePlacementMode.SUBGRID && canvasWidthPx > 0f && canvasHeightPx > 0f) {
+            androidx.compose.foundation.Canvas(Modifier.matchParentSize()) {
+                val dotR = 2.dp.toPx()
+                val dotColor = Color.White.copy(alpha = 0.28f)
+                for (rIdx in 0..(renderedRows * 2)) {
+                    val baseR = (rIdx / 2).coerceAtMost(renderedRows - 1)
+                    val fracR = (rIdx % 2) * 0.5f
+                    val yPx = (rowTop(baseR) + fracR * cells.spanHeight(baseR, 1)).dp.toPx()
+                    if (yPx > size.height) continue
+                    for (cIdx in 0..(GRID_COLUMNS * 2)) {
+                        val xPx = (cells.x(0, baseR) + (cIdx * 0.5f) * cells.cellWidth).dp.toPx()
+                        if (xPx <= size.width) drawCircle(dotColor, dotR, Offset(xPx, yPx))
+                    }
+                }
+            }
+        }
+        if (drag.active && drag.moved && placementMode == HomePlacementMode.FREEFORM && canvasWidthPx > 0f && canvasHeightPx > 0f) {
+            val relPtr = drag.pointer - canvasOriginRoot
+            val magnetPx = with(density) { 14.dp.toPx() }
+            val centerX = canvasWidthPx / 2f
+            val centerY = canvasHeightPx / 2f
+            val snapV = kotlin.math.abs(relPtr.x - centerX) <= magnetPx
+            val snapH = kotlin.math.abs(relPtr.y - centerY) <= magnetPx
+            if (snapV || snapH) {
+                androidx.compose.foundation.Canvas(Modifier.matchParentSize()) {
+                    val lineColor = Color.White.copy(alpha = 0.45f)
+                    if (snapV) drawLine(lineColor, Offset(centerX, 0f), Offset(centerX, size.height), strokeWidth = 1.dp.toPx())
+                    if (snapH) drawLine(lineColor, Offset(0f, centerY), Offset(size.width, centerY), strokeWidth = 1.dp.toPx())
+                }
+            }
+        }
         val cellWidth = cells.cellWidth.dp
         fun cellX(column: Int, row: Int) = cells.x(column, row).dp
 
@@ -500,13 +633,14 @@ internal fun SharedHomeGrid(
             val gap = hiddenIndex == globalIndex
             val row = localIndex / GRID_COLUMNS
             val cellHeight = cells.spanHeight(row, 1)
+            val isLargeFolderAnchor = savedFolder?.large == true
             Box(Modifier.offset(x = cellX(localIndex % GRID_COLUMNS, row), y = rowTop(row).dp)
                 .width(cellWidth).height(cellHeight.dp).testTag("home-cell-$globalIndex")
-                .dropRegion(drag, cell, savedApp?.id ?: savedFolder?.id, page)
+                .then(if (isLargeFolderAnchor) Modifier else Modifier.dropRegion(drag, cell, savedApp?.id ?: savedFolder?.id, page))
                 // Keyboard and switch focus goes to the app or folder itself, not the empty cell behind it.
                 .focusProperties { canFocus = false }
                 .combinedClickable(onClick = { if (savedFolder != null) onFolder(savedFolder.id) else if (edit.active) edit.stop() },
-                    onLongClick = { if (savedId == null && !drag.active) onEmptyWidget(globalIndex) },
+                    onLongClick = { if (savedId == null && globalIndex !in largeFolderCells && !drag.active) onEmptyWidget(globalIndex) },
                     // Only on an empty cell outside jiggle mode, so a tap on an app or folder isn't held back waiting
                     // for a second one.
                     onDoubleClick = onEmptyDoubleTap?.takeIf { savedId == null && !edit.active && !drag.active })
@@ -531,10 +665,38 @@ internal fun SharedHomeGrid(
             key(id) {
                 val localIndex = renderIndex - pageStart
                 val row = localIndex / GRID_COLUMNS
+                val gridOffsetPx = with(density) {
+                    val baseX = cellX(localIndex % GRID_COLUMNS, row).toPx()
+                    val baseY = rowTop(row).toDp().toPx()
+                    val sub = if (placementMode == HomePlacementMode.SUBGRID) subgridOffsets[id] else null
+                    val free = if (placementMode == HomePlacementMode.FREEFORM) freeformPositions[id]?.takeIf { it.page == page } else null
+                    when {
+                        free != null && canvasWidthPx > 0f && canvasHeightPx > 0f -> {
+                            val (fx, fy) = HomePlacementMath.fromFreeformCoord(
+                                free,
+                                cellWidth.toPx(),
+                                rowHeight.dp.toPx(),
+                                canvasWidthPx,
+                                canvasHeightPx,
+                            )
+                            IntOffset(fx.roundToInt(), fy.roundToInt())
+                        }
+                        sub != null -> {
+                            val dxPx = sub.dxCells * cellWidth.toPx()
+                            val dyPx = sub.dyCells * cells.spanHeight(row, 1).dp.toPx()
+                            val maxW = (canvasWidthPx - cellWidth.toPx()).coerceAtLeast(0f)
+                            val maxH = (canvasHeightPx - rowHeight.dp.toPx()).coerceAtLeast(0f)
+                            IntOffset((baseX + dxPx).coerceIn(0f, maxW).roundToInt(), (baseY + dyPx).coerceIn(0f, maxH).roundToInt())
+                        }
+                        else -> IntOffset(baseX.roundToInt(), baseY.roundToInt())
+                    }
+                }
+                val itemZ = if (placementMode == HomePlacementMode.FREEFORM) (freeformPositions[id]?.takeIf { it.page == page }?.zOrder?.rem(10000L)?.toFloat() ?: 0f) else 0f
                 // Slide only while rearranging; a new screen size (folding) must place icons immediately.
                 val animatedOffset by animateIntOffsetAsState(
-                    with(density) { IntOffset(cellX(localIndex % GRID_COLUMNS, row).toPx().roundToInt(), rowTop(row).dp.toPx().roundToInt()) },
-                    animationSpec = if (drag.active || edit.active || layoutSettling) FolioMotion.spring(FolioMotion.Snap, IntOffset(1, 1))
+                    gridOffsetPx,
+                    animationSpec = if (drag.active || edit.active) FolioMotion.spring(FolioMotion.CellReflow, IntOffset(1, 1))
+                        else if (layoutSettling) FolioMotion.spring(FolioMotion.Snap, IntOffset(1, 1))
                         else androidx.compose.animation.core.snap(),
                     label = "home insertion $id", // english-only
                 )
@@ -546,7 +708,7 @@ internal fun SharedHomeGrid(
                 val plateOn = drag.mergePreview == id
                 val plateGrowth by animateFloatAsState(if (plateOn) 1f else 0f,
                     FolioMotion.spring(if (plateOn) FolioMotion.Quick else FolioMotion.Firm), label = "folderPlate $id")
-                Box(Modifier.offset { animatedOffset }.width(cellWidth).height(rowHeight.dp)
+                Box(Modifier.offset { animatedOffset }.zIndex(itemZ).width(cellWidth).height(rowHeight.dp)
                     .graphicsLayer { alpha = opacity * drag.landing.cellAlpha(id) }.moveActions(id, page, onMove).testTag("home-app-$id"), contentAlignment = Alignment.TopCenter) {
                     if (visible) AppTile(app, iconSize, labels,
                         onClick = { if (!edit.active) onLaunch(app, it) }, onLongClick = { onActions(app) },
@@ -562,19 +724,67 @@ internal fun SharedHomeGrid(
             key(folder.id) {
                 val localIndex = renderIndex - pageStart
                 val row = localIndex / GRID_COLUMNS
-                val place = with(density) { IntOffset(cellX(localIndex % GRID_COLUMNS, row).toPx().roundToInt(), rowTop(row).dp.toPx().roundToInt()) }
+                val folderW = if (folder.large) (cellWidth * 2 - 10.dp).coerceAtLeast(1.dp) else cellWidth
+                val folderH = if (folder.large) (cells.spanHeight(row, 2) - 18f).coerceAtLeast(112f).dp else rowHeight.dp
+                val place = with(density) {
+                    val baseX = cellX(localIndex % GRID_COLUMNS, row).toPx()
+                    val baseY = rowTop(row).toDp().toPx()
+                    val sub = if (placementMode == HomePlacementMode.SUBGRID) subgridOffsets[folder.id] else null
+                    val free = if (placementMode == HomePlacementMode.FREEFORM) freeformPositions[folder.id]?.takeIf { it.page == page } else null
+                    when {
+                        free != null && canvasWidthPx > 0f && canvasHeightPx > 0f -> {
+                            val (fx, fy) = HomePlacementMath.fromFreeformCoord(free, folderW.toPx(), folderH.toPx(), canvasWidthPx, canvasHeightPx)
+                            IntOffset(fx.roundToInt(), fy.roundToInt())
+                        }
+                        sub != null -> {
+                            val dxPx = sub.dxCells * cellWidth.toPx()
+                            val dyPx = sub.dyCells * cells.spanHeight(row, 1).dp.toPx()
+                            val maxW = (canvasWidthPx - folderW.toPx()).coerceAtLeast(0f)
+                            val maxH = (canvasHeightPx - folderH.toPx()).coerceAtLeast(0f)
+                            IntOffset((baseX + dxPx).coerceIn(0f, maxW).roundToInt(), (baseY + dyPx).coerceIn(0f, maxH).roundToInt())
+                        }
+                        else -> IntOffset(baseX.roundToInt(), baseY.roundToInt())
+                    }
+                }
+                val folderZ = if (placementMode == HomePlacementMode.FREEFORM) (freeformPositions[folder.id]?.takeIf { it.page == page }?.zOrder?.rem(10000L)?.toFloat() ?: 0f) else 0f
                 // With the motion pass, a folder pushed along by a drag slides with the apps around it, on the same stiff spring;
                 // without it, it jumps as it always did. Only while rearranging: a new screen size (folding) places it at once.
                 val slides = FolioMotion.v2 && (drag.active || edit.active || layoutSettling)
                 val placed by animateIntOffsetAsState(place,
-                    animationSpec = if (slides) FolioMotion.spring<IntOffset>(FolioMotion.Snap) else androidx.compose.animation.core.snap(),
+                    animationSpec = if (FolioMotion.v2 && (drag.active || edit.active)) FolioMotion.spring<IntOffset>(FolioMotion.CellReflow)
+                        else if (slides) FolioMotion.spring<IntOffset>(FolioMotion.Snap)
+                        else androidx.compose.animation.core.snap(),
                     label = "folderSlide ${folder.id}")
-                FolderTile(folder, appsById, iconSize, labels, drag, page,
-                    Modifier.offset { placed }.width(cellWidth).height(rowHeight.dp)
-                        .moveActions(folder.id, page, onMove).testTag("home-folder-${folder.id}"),
-                    onLaunchApp = { onLaunch(it, null) },
-                    onRemove = if (edit.active && savedIndex != null) {{ edit.onRemove(DropTarget.Home(savedIndex)) }} else null,
-                    onClick = { onFolder(folder.id) })
+                if (folder.large) {
+                    LargeFolderTile(
+                        folder = folder,
+                        apps = appsById,
+                        width = folderW,
+                        height = folderH,
+                        iconSize = iconSize,
+                        labels = labels,
+                        drag = drag,
+                        page = page,
+                        anchorIndex = renderIndex,
+                        modifier = Modifier.offset { placed }.zIndex(folderZ)
+                            .padding(horizontal = 5.dp)
+                            .moveActions(folder.id, page, onMove)
+                            .testTag("home-folder-${folder.id}"),
+                        onLaunchApp = onLaunch,
+                        onOpenFolder = { onFolder(folder.id) },
+                        onLongPressFolder = { onFolderLongPress(folder.id) },
+                        onShrink = { onShrinkFolder(folder.id) },
+                        onRemove = if (edit.active && savedIndex != null) {{ edit.onRemove(DropTarget.Home(savedIndex)) }} else null,
+                    )
+                } else {
+                    FolderTile(folder, appsById, iconSize, labels, drag, page,
+                        Modifier.offset { placed }.zIndex(folderZ).width(cellWidth).height(rowHeight.dp)
+                            .moveActions(folder.id, page, onMove).testTag("home-folder-${folder.id}"),
+                        onLaunchApp = { onLaunch(it, null) },
+                        onLongClick = { onFolderLongPress(folder.id) },
+                        onRemove = if (edit.active && savedIndex != null) {{ edit.onRemove(DropTarget.Home(savedIndex)) }} else null,
+                        onClick = { onFolder(folder.id) })
+                }
             }
         }
         pageWidgets.forEach { placement ->
@@ -587,14 +797,33 @@ internal fun SharedHomeGrid(
                 // The distance a whole row is on the side the offset goes: a clock nudged up from row 2 sits in the half-height rows above it.
                 val rowPitch = if (placement.offsetY < 0f && row > 0) rowTop(row) - rowTop(row - 1)
                     else if (row + 1 < GRID_ROWS) rowTop(row + 1) - rowTop(row) else rowTop(row) - rowTop(row - 1)
-                val x = cellX(placement.column, row) + 5.dp + if (free) cellWidth * placement.offsetX else 0.dp
-                val y = rowTop(row) + if (free) rowPitch * placement.offsetY else 0f
                 val height = (cells.spanHeight(row, placement.spanY) - 18f).coerceAtLeast(48f)
+                val wKey = "w_${placement.slot}"
+                val subW = if (placementMode == HomePlacementMode.SUBGRID) subgridOffsets[wKey] else null
+                val freeW = if (placementMode == HomePlacementMode.FREEFORM) freeformPositions[wKey]?.takeIf { it.page == page } else null
+                val (xDp, yDp, wZ) = with(density) {
+                    when {
+                        freeW != null && canvasWidthPx > 0f && canvasHeightPx > 0f -> {
+                            val (fx, fy) = HomePlacementMath.fromFreeformCoord(freeW, width.toPx(), height.dp.toPx(), canvasWidthPx, canvasHeightPx)
+                            Triple(fx.toDp(), fy.toDp(), (freeW.zOrder % 10000L).toFloat())
+                        }
+                        subW != null -> {
+                            val baseX = cellX(placement.column, row) + 5.dp + (cellWidth * subW.dxCells)
+                            val baseY = rowTop(row) + rowPitch * subW.dyCells
+                            Triple(baseX, baseY.dp, 0f)
+                        }
+                        else -> Triple(
+                            cellX(placement.column, row) + 5.dp + if (free) cellWidth * placement.offsetX else 0.dp,
+                            (rowTop(row) + if (free) rowPitch * placement.offsetY else 0f).dp,
+                            0f,
+                        )
+                    }
+                }
                 if (placement == pending) {
                     // TalkBack names the widget by what its app calls it, not by the class behind it.
                     val name = remember(widgets.pendingProvider) { widgets.pendingLabel() } ?: stringResource(R.string.widget)
                     val waiting = stringResource(R.string.widget_waiting_for_setup, name)
-                    Surface(Modifier.offset(x = x, y = y.dp).width(width).height(height.dp)
+                    Surface(Modifier.offset(x = xDp, y = yDp).zIndex(wZ).width(width).height(height.dp)
                         .testTag("widget-pending-${placement.slot}").semantics(mergeDescendants = true) { contentDescription = waiting },
                         color = Glass.copy(alpha = .72f),
                         shape = RoundedCornerShape(FolioRadius.PANEL.dp), border = androidx.compose.foundation.BorderStroke(2.dp, Color.White)) {
@@ -605,7 +834,7 @@ internal fun SharedHomeGrid(
                         }
                     }
                 } else MovableWidget(placement.id, placement.slot, widgets, drag, target,
-                    Modifier.offset(x = x, y = y.dp).width(width).height(height.dp), page = page) { onWidget(placement.slot) }
+                    Modifier.offset(x = xDp, y = yDp).zIndex(wZ).width(width).height(height.dp), page = page) { onWidget(placement.slot) }
             }
         }
     }
@@ -660,3 +889,10 @@ private fun Modifier.moveActions(id: String, page: Int, onMove: (String, Int) ->
  */
 internal fun showsDropHint(dragging: Boolean, carryingApp: Boolean, gap: Boolean, previewId: String?, underWidget: Boolean) =
     dragging && carryingApp && !underWidget && (gap || previewId == null)
+
+/**
+ * Computes edit-mode top clearance for [HomePagePane]. When controls live on the bottom-right rail,
+ * zero extra room is reserved above the grid so icons never jump downward (0.0 px shift).
+ */
+internal fun computeEditRoomDp(editActive: Boolean, editControlsOnRail: Boolean, rawRoomDp: Float): Float =
+    if (editActive && !editControlsOnRail) rawRoomDp else 0f

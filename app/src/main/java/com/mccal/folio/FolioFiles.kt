@@ -8,14 +8,14 @@ import android.provider.MediaStore
 import java.time.LocalDate
 
 /**
- * Files Folio saves for you (layout backups, themes) go in one place: Download/Folio. Android lets an app add its own
+ * Files Duolio saves for you (layout backups, themes) go in one place: Download/Duolio. Android lets an app add its own
  * files to Downloads without any permission, and they show up in the Files app like anything else you download.
  */
 internal object FolioFiles {
-    const val FOLDER = "Folio"
-    val displayPath = "${Environment.DIRECTORY_DOWNLOADS}/$FOLDER"
+    const val FOLDER = "Duolio"
+    val displayPath = "${Environment.DIRECTORY_DOWNLOADS ?: "Download"}/$FOLDER"
 
-    /** A dated file name, like folio-layout-2026-09-15.json. Android adds (1), (2)… if the name is taken. */
+    /** A dated file name, like duolio-layout-2026-09-15.json. Android adds (1), (2)… if the name is taken. */
     fun datedName(prefix: String, extension: String = "json") = "$prefix-${LocalDate.now()}.$extension"
 
     /**

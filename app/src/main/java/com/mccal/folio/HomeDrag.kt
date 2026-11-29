@@ -13,6 +13,8 @@ import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.coroutineScope
 
 internal data class DragRegion(val target: DropTarget, val bounds: Rect, val appId: String?, val page: Int?,
     val widgetId: Int? = null, val folderId: String? = null, val scope: String? = null) {
@@ -190,35 +192,152 @@ internal fun Modifier.homeDragInput(
     onStart: () -> Unit, onFinish: (Boolean) -> Unit,
     /** Jiggle mode: moving a finger past touch slop picks the item up without a long-press. */
     immediate: Boolean = false,
+    holdController: HomeHoldGestureController? = null,
+    reduceMotion: Boolean = false,
+    onStartAppDrag: ((region: DragRegion, startScale: Float, fromFastDrag: Boolean) -> Unit)? = null,
+    onOpenMenu: ((region: DragRegion) -> Boolean)? = null,
+    onPromoteMenuToDrag: ((region: DragRegion) -> Unit)? = null,
 ): Modifier {
     val currentImmediate by rememberUpdatedState(immediate)
     val currentEnabled by rememberUpdatedState(enabled)
     val currentPage by rememberUpdatedState(page)
     val currentEligiblePages by rememberUpdatedState(eligiblePages)
+    val currentReduceMotion by rememberUpdatedState(reduceMotion)
     val start by rememberUpdatedState(onStart)
     val finish by rememberUpdatedState(onFinish)
+    val startAppDrag by rememberUpdatedState(onStartAppDrag)
+    val openMenu by rememberUpdatedState(onOpenMenu)
+    val promoteMenuToDrag by rememberUpdatedState(onPromoteMenuToDrag)
+    val gestureScope = rememberCoroutineScope()
     return onGloballyPositioned { drag.rootBounds = it.boundsInRoot() }.pointerInput(drag) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
             if (!currentEnabled) return@awaitEachGesture
             val point = down.position + drag.rootOrigin
             val region = drag.hit(point, currentEligiblePages)?.takeIf { it.movable } ?: return@awaitEachGesture
+            val isHomeOrDockItem = (region.target is DropTarget.Home || region.target is DropTarget.Dock) &&
+                region.appId != null && region.folderId == null
             var movedAlready = false
+            var startedFromHoldMenuOrFastDrag = false
             if (currentImmediate) {
-                val result = awaitSlopOrLongPress(down) ?: return@awaitEachGesture
+                val editSlopPx = HoldGestureTransitions.EDIT_IMMEDIATE_SLOP_DP.dp.toPx()
+                val result = awaitSlopOrLongPress(down, editSlopPx) ?: return@awaitEachGesture
                 movedAlready = result
+            } else if (isHomeOrDockItem && openMenu != null) {
+                val anticipationSlopPx = HoldGestureTransitions.ANTICIPATION_SLOP_DP.dp.toPx()
+                val menuDragOutSlopPx = HoldGestureTransitions.MENU_DRAG_OUT_SLOP_DP.dp.toPx()
+                val densityPx = density
+                val menuTimeoutMs = HoldGestureTransitions.resolveMenuHoldTimeoutMs(viewConfiguration.longPressTimeoutMillis)
+                holdController?.beginAnticipation(gestureScope, region.appId, currentReduceMotion)
+
+                var outcome: String = "MENU" // TAP | YIELD | FAST_DRAG | MENU
+                var curPoint = point
+                var curMillis = down.uptimeMillis
+                val timedOut = withTimeoutOrNull(menuTimeoutMs) {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val change = event.changes.firstOrNull { it.id == down.id }
+                        if (change == null || !change.pressed || change.isConsumed || event.changes.any { it.id != down.id && it.pressed }) {
+                            outcome = "TAP"
+                            break
+                        }
+                        curPoint = change.position + drag.rootOrigin
+                        curMillis = change.uptimeMillis
+                        val movedPx = (change.position - down.position).getDistance()
+                        if (movedPx > anticipationSlopPx) {
+                            val elapsedMs = curMillis - down.uptimeMillis
+                            val movedDp = movedPx / densityPx
+                            when (HoldGestureTransitions.decideAnticipationMove(elapsedMs, movedDp)) {
+                                AnticipationMoveOutcome.FAST_DRAG -> {
+                                    change.consume()
+                                    outcome = "FAST_DRAG"
+                                    break
+                                }
+                                AnticipationMoveOutcome.YIELD_TO_SWIPE -> {
+                                    outcome = "YIELD"
+                                    break
+                                }
+                                AnticipationMoveOutcome.CONTINUE -> Unit
+                            }
+                        }
+                    }
+                    Unit
+                } == null
+
+                if (!timedOut && (outcome == "TAP" || outcome == "YIELD")) {
+                    holdController?.cancelAnticipation(gestureScope, currentReduceMotion)
+                    return@awaitEachGesture
+                }
+                if (!timedOut && outcome == "FAST_DRAG") {
+                    holdController?.enterDragEdit(gestureScope)
+                    drag.source = region
+                    drag.pointer = curPoint
+                    drag.origin = point
+                    drag.originPage = currentPage
+                    drag.moved = true
+                    drag.track(curMillis, curPoint)
+                    startAppDrag?.invoke(region, HoldGestureTransitions.ANTICIPATION_SCALE, true) ?: start()
+                    startedFromHoldMenuOrFastDrag = true
+                } else {
+                    // Timeout reached inside slop -> Path 1 (Open in-window Context Menu without drag/edit!)
+                    val opened = openMenu?.invoke(region) == true
+                    if (!opened) {
+                        holdController?.cancelAnticipation(gestureScope, currentReduceMotion)
+                        return@awaitEachGesture
+                    }
+                    holdController?.enterMenuOpen()
+                    var draggedOut = false
+                    var releaseUptimeMs = curMillis
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val change = event.changes.firstOrNull { it.id == down.id }
+                        if (change == null || !change.pressed || event.changes.any { it.id != down.id && it.pressed }) {
+                            // Path 1: Consume the release event so AppTile/Dock clickable NEVER launches the app!
+                            change?.consume()
+                            event.changes.forEach { it.consume() }
+                            releaseUptimeMs = change?.uptimeMillis ?: android.os.SystemClock.uptimeMillis()
+                            break
+                        }
+                        // Consume every move event while finger rests over the open menu
+                        change.consume()
+                        val movedDp = (change.position - down.position).getDistance() / densityPx
+                        if (HoldGestureTransitions.shouldDragOutOfMenu(movedDp)) {
+                            curPoint = change.position + drag.rootOrigin
+                            curMillis = change.uptimeMillis
+                            draggedOut = true
+                            break
+                        }
+                    }
+                    if (!draggedOut) {
+                        // Finger lifted calmly: Path 1 keeps Context Menu open (Home NOT in edit/jiggle mode)
+                        holdController?.markMenuReleased(region.appId, releaseUptimeMs)
+                        return@awaitEachGesture
+                    }
+                    // Path 2: Finger dragged > 14dp out of open menu -> seamless 75ms dissolve + Drag/Edit handoff
+                    holdController?.enterDragEdit(gestureScope)
+                    promoteMenuToDrag?.invoke(region)
+                    drag.source = region
+                    drag.pointer = curPoint
+                    drag.origin = point
+                    drag.originPage = currentPage
+                    drag.moved = true
+                    drag.track(curMillis, curPoint)
+                    startedFromHoldMenuOrFastDrag = true
+                }
             } else if (region.target is DropTarget.Widget && (region.widgetId ?: EMPTY_WIDGET) >= 0) {
                 awaitWidgetLongPressOrCancellation(down) ?: return@awaitEachGesture
             } else {
                 awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
             }
-            drag.source = region
-            drag.pointer = point
-            drag.origin = point
-            drag.originPage = currentPage
-            drag.moved = movedAlready
-            drag.track(down.uptimeMillis, point)
-            start()
+            if (!startedFromHoldMenuOrFastDrag) {
+                drag.source = region
+                drag.pointer = point
+                drag.origin = point
+                drag.originPage = currentPage
+                drag.moved = movedAlready
+                drag.track(down.uptimeMillis, point)
+                start()
+            }
             try {
                 while (true) {
                     val event = awaitPointerEvent(PointerEventPass.Initial)
@@ -248,8 +367,9 @@ internal fun Modifier.homeDragInput(
 }
 
 /** true once the finger moves past slop, false after a long-press without moving, null on release or cancel. */
-private suspend fun AwaitPointerEventScope.awaitSlopOrLongPress(down: PointerInputChange): Boolean? {
+private suspend fun AwaitPointerEventScope.awaitSlopOrLongPress(down: PointerInputChange, slopPx: Float? = null): Boolean? {
     var result: Boolean? = false
+    val slop = slopPx ?: viewConfiguration.touchSlop
     val finished = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
         while (true) {
             val event = awaitPointerEvent(PointerEventPass.Initial)
@@ -257,7 +377,7 @@ private suspend fun AwaitPointerEventScope.awaitSlopOrLongPress(down: PointerInp
             if (change == null || !change.pressed || change.isConsumed || event.changes.any { it.id != down.id && it.pressed }) {
                 result = null; break
             }
-            if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) {
+            if ((change.position - down.position).getDistance() > slop) {
                 change.consume(); result = true; break
             }
         }

@@ -2,7 +2,10 @@
 
 package com.mccal.folio
 
+import com.folioplus.fork.glass.GlassSurfaceRole
+import com.folioplus.fork.glass.LiquidGlassSurface
 import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import android.Manifest
 import android.content.ContentUris
 import android.content.Context
@@ -14,6 +17,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -147,7 +151,10 @@ internal object RecentApps {
 @Composable
 internal fun SpotlightOverlay(visible: Boolean, progress: () -> Float, state: LauncherState, onClose: () -> Unit,
     onLaunch: (AppEntry) -> Unit, onAddToHome: (AppEntry) -> Unit, onOpenFolioSetting: (CustomizationPage, String?) -> Unit = { _, _ -> }) {
-    OverlayBackHandler(visible, onClose)
+    var onStageOneBack by remember { mutableStateOf<(() -> Boolean)?>(null) }
+    OverlayBackHandler(visible) {
+        if (onStageOneBack?.invoke() != true) onClose()
+    }
     // Composed while visible or still animating out; every layer follows the one shared spring,
     // so scrim, content and the blurred Home behind always move together.
     // Composed while visible or animating out. (A pre-warmed hidden copy measured no faster and stole
@@ -161,23 +168,45 @@ internal fun SpotlightOverlay(visible: Boolean, progress: () -> Float, state: La
     val lift = with(androidx.compose.ui.platform.LocalDensity.current) { 24.dp.toPx() }
     // Reduce Motion: the card only fades (the Lab's "Spotlight summon"), no lift and no scale; the back swipe does not preview either.
     val still = LocalReduceMotion.current
-    Box(Modifier.fillMaxSize().graphicsLayer { alpha = progress() }.background(FolioGlass.scrim)
+    val scrimAlpha = (progress() * 0.26f).coerceIn(0f, 1f)
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = scrimAlpha))
         .then(if (visible) Modifier.clickable(remember { MutableInteractionSource() }, null, onClick = onClose) else Modifier))
     Box(Modifier.fillMaxSize().graphicsLayer {
         val p = progress()
         // Moves with the back swipe's preview, fades only as it closes (OverlayBack).
         alpha = OverlayBack.unpreviewed(p)
         if (still) return@graphicsLayer
-        translationY = -lift * (1f - p); scaleX = .96f + .04f * p; scaleY = scaleX
+        translationY = -lift * (1f - p); scaleX = .92f + .08f * p; scaleY = scaleX
         transformOrigin = androidx.compose.ui.graphics.TransformOrigin(.5f, 0f)
-    }) { SpotlightContent(state, active = visible, onClose, onLaunch, onAddToHome, onOpenFolioSetting) }
+    }) { SpotlightContent(state, active = visible, onClose, onLaunch, onAddToHome, onOpenFolioSetting) { handler -> onStageOneBack = handler } }
 }
 
 @Composable
 private fun SpotlightContent(state: LauncherState, active: Boolean, onClose: () -> Unit, onLaunch: (AppEntry) -> Unit, onAddToHome: (AppEntry) -> Unit,
-    onOpenFolioSetting: (CustomizationPage, String?) -> Unit) {
+    onOpenFolioSetting: (CustomizationPage, String?) -> Unit, onRegisterStageOneBack: ((() -> Boolean)?) -> Unit) {
     val context = LocalContext.current
     var query by remember { mutableStateOf("") }
+    val byokScope = rememberCoroutineScope()
+    val byokVersion by com.folioplus.fork.spotlight.ByokKeyVault.version.collectAsStateWithLifecycle()
+    val byokConfig = remember(byokVersion) { com.folioplus.fork.spotlight.ByokKeyVault.loadConfig(context) }
+    val hasByokKey = remember(byokVersion, byokConfig.provider) {
+        com.folioplus.fork.core.ForkFeatureFlags.SPOTLIGHT_BYOK_AI &&
+            byokConfig.provider != com.folioplus.fork.spotlight.ByokProvider.OFF &&
+            com.folioplus.fork.spotlight.ByokKeyVault.hasApiKey(context, byokConfig.provider)
+    }
+    val byokBadge = when (byokConfig.provider) {
+        com.folioplus.fork.spotlight.ByokProvider.GEMINI ->
+            "${stringResource(R.string.byok_provider_gemini)} · ${byokConfig.activeModel()}"
+        com.folioplus.fork.spotlight.ByokProvider.OPENAI_COMPATIBLE ->
+            "${stringResource(R.string.byok_provider_openai)} · ${byokConfig.activeModel()}"
+        com.folioplus.fork.spotlight.ByokProvider.OFF -> ""
+    }
+    var aiState by remember { mutableStateOf(com.folioplus.fork.spotlight.SpotlightAiUiState()) }
+    var aiJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var aiCopied by remember { mutableStateOf(false) }
+    var clipboardText by remember { mutableStateOf<String?>(null) }
+    val aiSessionActive = aiState.aiSessionActive
+    val aiActiveState = rememberUpdatedState(aiSessionActive)
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
@@ -185,6 +214,94 @@ private fun SpotlightContent(state: LauncherState, active: Boolean, onClose: () 
     val view = androidx.compose.ui.platform.LocalView.current
     var fieldFocused by remember { mutableStateOf(false) }
     val imeVisible = WindowInsets.isImeVisible
+
+    fun submitByokTurn(
+        queryText: String,
+        promptLabel: String,
+        systemPromptOverride: String? = null,
+        resetHistory: Boolean = false,
+        turnsOverride: List<com.folioplus.fork.spotlight.ByokTurn>? = null,
+    ) {
+        aiJob?.cancel()
+        aiCopied = false
+        val sys = systemPromptOverride ?: byokConfig.systemPrompt
+        val nextTurns = turnsOverride ?: if (resetHistory || !aiState.active) {
+            listOf(com.folioplus.fork.spotlight.ByokTurn(com.folioplus.fork.spotlight.ByokRole.USER, queryText))
+        } else {
+            com.folioplus.fork.spotlight.ByokClient.capHistory(
+                aiState.turns + com.folioplus.fork.spotlight.ByokTurn(com.folioplus.fork.spotlight.ByokRole.USER, queryText),
+            )
+        }
+        // Flip isThinking + active BEFORE hiding IME so Spotlight never auto-closes on IME dismissal.
+        aiState = com.folioplus.fork.spotlight.SpotlightAiUiState(
+            active = true,
+            promptLabel = promptLabel,
+            queryToRun = queryText,
+            systemPrompt = sys,
+            turns = nextTurns,
+            streamingText = "",
+            isThinking = true,
+            error = null,
+            errorDetail = null,
+        )
+        keyboard?.hide()
+        focusManager.clearFocus(force = true)
+        aiJob = byokScope.launch {
+            val secret = withContext(Dispatchers.IO) {
+                com.folioplus.fork.spotlight.ByokKeyVault.readApiKey(context, byokConfig.provider)
+            }
+            if (secret.isNullOrBlank()) {
+                aiState = aiState.copy(isThinking = false, error = com.folioplus.fork.spotlight.ByokErrorKind.MISSING_KEY)
+                return@launch
+            }
+            com.folioplus.fork.spotlight.ByokClient.streamConversation(
+                config = byokConfig,
+                apiKey = secret,
+                turns = nextTurns,
+                systemPromptOverride = sys,
+            ).collect { event ->
+                when (event) {
+                    is com.folioplus.fork.spotlight.ByokStreamEvent.Token ->
+                        aiState = aiState.copy(streamingText = aiState.streamingText + event.text)
+                    com.folioplus.fork.spotlight.ByokStreamEvent.Done -> {
+                        val finalAnswer = aiState.streamingText.trim()
+                        val updatedTurns = if (finalAnswer.isNotEmpty()) {
+                            com.folioplus.fork.spotlight.ByokClient.capHistory(
+                                aiState.turns + com.folioplus.fork.spotlight.ByokTurn(
+                                    com.folioplus.fork.spotlight.ByokRole.ASSISTANT,
+                                    aiState.streamingText,
+                                ),
+                            )
+                        } else aiState.turns
+                        aiState = aiState.copy(turns = updatedTurns, streamingText = "", isThinking = false)
+                    }
+                    is com.folioplus.fork.spotlight.ByokStreamEvent.Error ->
+                        aiState = aiState.copy(isThinking = false, error = event.kind, errorDetail = event.detail)
+                }
+            }
+        }
+    }
+
+    fun dismissAiSession() {
+        aiJob?.cancel()
+        aiJob = null
+        aiState = com.folioplus.fork.spotlight.SpotlightAiUiState()
+        aiCopied = false
+    }
+
+    SideEffect {
+        onRegisterStageOneBack {
+            if (active && aiActiveState.value) {
+                dismissAiSession()
+                true
+            } else {
+                false
+            }
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose { onRegisterStageOneBack(null) }
+    }
     /** Focus the field and raise the keyboard, falling back to the window's IME controller. */
     suspend fun raiseKeyboard() {
         // Android ignores keyboard requests from a window without focus (e.g. right after the side-key
@@ -210,34 +327,70 @@ private fun SpotlightContent(state: LauncherState, active: Boolean, onClose: () 
     LaunchedEffect(active) {
         // Keyboard only after Spotlight's first frames are on screen and the field is attached
         // (idea credited to QuickLaunch).
-        if (active) raiseKeyboard() else { query = ""; focusManager.clearFocus(force = true) }
+        if (active) raiseKeyboard() else {
+            query = ""
+            aiJob?.cancel()
+            aiJob = null
+            aiState = com.folioplus.fork.spotlight.SpotlightAiUiState()
+            aiCopied = false
+            clipboardText = null
+            focusManager.clearFocus(force = true)
+        }
     }
-    // Coming back to Spotlight (permission prompt, shade, app switch) brings the keyboard back.
+    LaunchedEffect(active, windowInfo.isWindowFocused, hasByokKey, byokConfig.clipboardQuickChips) {
+        if (active && windowInfo.isWindowFocused && hasByokKey && byokConfig.clipboardQuickChips) {
+            clipboardText = runCatching {
+                val cm = context.getSystemService(android.content.ClipboardManager::class.java)
+                val raw = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)
+                com.folioplus.fork.spotlight.SpotlightByokPolicy.usableClipboardText(raw)
+            }.getOrNull()
+        } else if (!active || !hasByokKey || !byokConfig.clipboardQuickChips) {
+            clipboardText = null
+        }
+    }
+    // Coming back to Spotlight (permission prompt, shade, app switch) brings the keyboard back unless an AI answer is active.
     LaunchedEffect(active, windowInfo.isWindowFocused) {
-        if (active && windowInfo.isWindowFocused && !imeVisible) {
+        if (active && windowInfo.isWindowFocused && !imeVisible && !aiActiveState.value) {
             kotlinx.coroutines.delay(150)
             // If focus never landed (the window lost focus while Spotlight opened), try again from the start.
-            if (fieldFocused) keyboard?.show() else raiseKeyboard()
+            if (!aiActiveState.value) {
+                if (fieldFocused) keyboard?.show() else raiseKeyboard()
+            }
         }
     }
     // Hiding the keyboard (Back, or the keyboard's own hide button) dismisses Spotlight too, like iOS: the keyboard is
-    // Spotlight's input, so once it's gone the search is over. Only while Folio has window focus, so a permission
-    // prompt or the notification shade doesn't close it.
-    // isImeVisible alone can lag on some keyboards; the keyboard's target height is updated as soon as it starts moving.
+    // Spotlight's input, so once it's gone the search is over. Paused cleanly while an AI session is active (#Step 4 Track 1).
     val imeTarget = WindowInsets.imeAnimationTarget.getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0
     val imeState = androidx.compose.runtime.rememberUpdatedState(imeVisible || imeTarget)
     val configState = androidx.compose.runtime.rememberUpdatedState(LocalConfiguration.current.let { Triple(it.orientation, it.screenWidthDp, it.screenHeightDp) })
     LaunchedEffect(active) {
         if (!active) return@LaunchedEffect
         var wasUp = false
-        snapshotFlow { imeState.value }.collectLatest { up ->
+        var wasAiActive = false
+        snapshotFlow { imeState.value to aiActiveState.value }.collectLatest { (up, aiOn) ->
+            if (aiOn) {
+                wasAiActive = true
+                wasUp = up
+                return@collectLatest
+            }
+            if (wasAiActive) {
+                // Returning from AI card to Search without IME closing Spotlight prematurely.
+                wasAiActive = false
+                wasUp = up
+                return@collectLatest
+            }
             if (up) { wasUp = true; return@collectLatest }
             if (!wasUp) return@collectLatest
             // The keyboard also drops for a moment when folding, rotating or switching to voice typing; only a
             // keyboard that stays down (and a window that kept focus and size) means the user dismissed it.
             val config = configState.value
             kotlinx.coroutines.delay(450)
-            if (!imeState.value && windowInfo.isWindowFocused && configState.value == config) {
+            if (com.folioplus.fork.spotlight.SpotlightByokPolicy.shouldAutoCloseOnImeDismiss(
+                    aiSessionActive = aiActiveState.value,
+                    imeVisible = imeState.value,
+                    windowFocused = windowInfo.isWindowFocused,
+                ) && configState.value == config
+            ) {
                 wasUp = false; focusManager.clearFocus(force = true); onClose()
             }
         }
@@ -294,65 +447,314 @@ private fun SpotlightContent(state: LauncherState, active: Boolean, onClose: () 
 
     // imeAnimationTarget changes once per keyboard show/hide (not every animation frame), so results
     // re-layout a single time instead of on each frame of the keyboard sliding in.
-    // Half folded, Spotlight moves off the hinge like iPhone Duo's system panels.
+    // macOS Floating Liquid Glass Command Palette: centered upper-viewport frosted window.
+    val paletteTone = com.folioplus.fork.glass.LocalLiquidGlassTone.current
+    val glassEnabled = com.folioplus.fork.core.ForkFeatureFlags.SIDEBAR_CONTINUOUS_SCROLL_AND_CAPSULE
+    val spotLook = com.folioplus.fork.glass.LiquidGlassLook.resolve(
+        level = maxOf(com.folioplus.fork.glass.LocalLiquidGlassLook.current.level, 0.55f),
+        onLight = paletteTone.darkModeMix < 0.5f,
+        solid = LocalSolidGlass.current,
+    ) // [FOLIO+]
+    val inkColor = paletteTone.inkColor
+    val secondaryInk = inkColor.copy(alpha = 0.62f)
+    val fieldScope = rememberCoroutineScope()
+    val fieldInteraction = remember { MutableInteractionSource() }
+    val aiChipInteraction = remember { MutableInteractionSource() }
+    val stillMotion = LocalReduceMotion.current
+    val maxWindowHeight = (aboveKeyboard - 32.dp).coerceAtLeast(if (tight) 136.dp else 220.dp)
+    val paletteShape = RoundedCornerShape(FolioRadius.FLOATING_SPOTLIGHT.dp)
     FoldAvoidingBox(contentAlignment = Alignment.TopCenter) {
-    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.folioSafeTop).windowInsetsPadding(WindowInsets.imeAnimationTarget).padding(horizontal = FolioSpace.LARGE.dp).padding(top = if (tight) FolioSpace.SMALL.dp else 18.dp),
-        horizontalAlignment = Alignment.CenterHorizontally) {
-        // A readable column on big screens (iPad Spotlight floats at about this width) rather than stretching edge to edge.
-        Column(Modifier.widthIn(max = 680.dp).fillMaxWidth().testTag("spotlight"),
-            verticalArrangement = Arrangement.spacedBy(if (tight) FolioSpace.SMALL.dp else FolioSpace.COMFY.dp)) {
-            // Search field
-            val fieldScope = rememberCoroutineScope()
-            // iOS: the search capsule with Cancel beside it.
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Row(Modifier.weight(1f).clip(RoundedCornerShape(18.dp)).background(SpotGlass)
-                .border(FolioGlass.edge, RoundedCornerShape(18.dp))
-                // The whole capsule is the tap target, not just the text line.
-                .clickable(remember { MutableInteractionSource() }, null) { fieldScope.launch { raiseKeyboard() } }
-                // Fixed height: the capsule doesn't grow or jump when the clear button appears.
-                .heightIn(min = if (tight) FolioTouch.MIN.dp else 52.dp).padding(start = FolioSpace.COMFY.dp, end = FolioSpace.TINY.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Rounded.Search, null, tint = Color.White.copy(alpha = .75f), modifier = Modifier.size(22.dp))
-                Spacer(Modifier.width(10.dp))
-                Box(Modifier.weight(1f)) {
-                    if (query.isEmpty()) Text(stringResource(R.string.search), color = Color.White.copy(alpha = .55f), fontSize = 18.sp)
-                    BasicTextField(query, { query = it }, Modifier.fillMaxWidth().focusRequester(focus)
-                        .onFocusChanged { fieldFocused = it.isFocused }.testTag("spotlight-field"),
-                        singleLine = true, textStyle = TextStyle(color = Color.White, fontSize = 18.sp), cursorBrush = SolidColor(Color.White),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = {
-                            when {
-                                appHits.isNotEmpty() -> launch(appHits.first())
-                                // The order the results are drawn in: Folio's own settings, then the phone's.
-                                folioHits.isNotEmpty() -> folioHits.first().let { hit -> onClose(); onOpenFolioSetting(hit.page, hit.focus) }
-                                settingHits.isNotEmpty() -> openSetting(settingHits.first())
-                                q.isNotEmpty() -> { onClose(); openEnterSearch(context, state, q) }
+        Box(
+            Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.folioSafeTop)
+                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.imeAnimationTarget))
+                .padding(horizontal = FolioSpace.MEDIUM.dp)
+                .padding(top = if (tight) FolioSpace.SMALL.dp else FolioSpace.XL.dp, bottom = FolioSpace.MEDIUM.dp)
+                .clickable(remember { MutableInteractionSource() }, null) {
+                    focusManager.clearFocus(force = true); keyboard?.hide(); onClose()
+                },
+            contentAlignment = Alignment.TopCenter,
+        ) {
+            LiquidGlassSurface(
+                role = GlassSurfaceRole.HOME_WALLPAPER_GLASS,
+                surfaceKind = com.folioplus.fork.glass.GlassSurfaceKind.SPOTLIGHT_WINDOW,
+                cornerRadius = FolioRadius.FLOATING_SPOTLIGHT.dp,
+                look = spotLook,
+                screenAlignedWindowCoords = true,
+                reduceMotion = stillMotion,
+                enabled = glassEnabled,
+                modifier = Modifier
+                    .widthIn(max = 560.dp)
+                    .fillMaxWidth()
+                    .wrapContentHeight()
+                    .heightIn(max = maxWindowHeight)
+                    .animateContentSize(FolioMotion.spring(FolioMotion.Quick))
+                    .clip(paletteShape)
+                    .then(
+                        if (glassEnabled) Modifier
+                        else Modifier.background(SpotGlass, paletteShape).border(FolioGlass.edge, paletteShape),
+                    )
+                    .clickable(remember { MutableInteractionSource() }, null) {}
+                    .testTag("spotlight"),
+            ) {
+                Column(Modifier.fillMaxWidth()) {
+                    // Unified top search header (macOS Spotlight style) inside the single palette window.
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = if (tight) 48.dp else 56.dp)
+                            .liquidGlassSquish(fieldInteraction, intensity = 0.65f)
+                            .clickable(fieldInteraction, null) { fieldScope.launch { raiseKeyboard() } }
+                            .padding(start = FolioSpace.COMFY.dp, end = FolioSpace.SMALL.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = if (aiSessionActive) Icons.Rounded.AutoAwesome else Icons.Rounded.Search,
+                            contentDescription = null,
+                            tint = if (aiSessionActive) LocalAccent.current.ink else inkColor.copy(alpha = 0.78f),
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Box(Modifier.weight(1f)) {
+                            val submitByokSearch: () -> Boolean = {
+                                val p = if (hasByokKey) com.folioplus.fork.spotlight.SpotlightByokPolicy.stripQuestionPrefix(q) else null
+                                when {
+                                    p != null -> { submitByokTurn(p, p, resetHistory = !aiSessionActive); true }
+                                    hasByokKey && aiSessionActive && q.isNotEmpty() -> { query = ""; submitByokTurn(q, q, resetHistory = false); true }
+                                    else -> false
+                                }
                             }
-                        }))
-                }
-                // With almost no room above the keyboard (a cover screen with a tall keyboard) not even a compact result row fits,
-                // so the top hit rides in the field: its icon opens it, the same thing the keyboard's search key does.
-                if (inlineHit) appHits.firstOrNull()?.let { top ->
-                    Box(Modifier.size(FolioTouch.MIN.dp).clip(CircleShape).clickable(onClickLabel = top.label) { launch(top) }.testTag("spotlight-inline-hit"),
-                        contentAlignment = Alignment.Center) {
-                        AppIcon(top, top.label, Modifier.size(32.dp).clip(RoundedCornerShape(9.dp)))
+                            if (query.isEmpty()) {
+                                Text(
+                                    text = stringResource(R.string.spotlight_placeholder_macos),
+                                    color = inkColor.copy(alpha = 0.52f),
+                                    fontSize = FolioType.BODY.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            BasicTextField(
+                                value = query,
+                                onValueChange = { query = it },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(focus)
+                                    .onFocusChanged { fieldFocused = it.isFocused }
+                                    .testTag("spotlight-field"),
+                                singleLine = true,
+                                textStyle = TextStyle(color = inkColor, fontSize = FolioType.BODY.sp),
+                                cursorBrush = SolidColor(inkColor),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(onSearch = {
+                                    when {
+                                        submitByokSearch() -> Unit
+                                        appHits.isNotEmpty() -> launch(appHits.first())
+                                        folioHits.isNotEmpty() -> folioHits.first().let { hit -> onClose(); onOpenFolioSetting(hit.page, hit.focus) }
+                                        settingHits.isNotEmpty() -> openSetting(settingHits.first())
+                                        q.isNotEmpty() -> { onClose(); openEnterSearch(context, state, q) }
+                                    }
+                                }),
+                            )
+                        }
+                        if (inlineHit) appHits.firstOrNull()?.let { top ->
+                            Box(
+                                Modifier
+                                    .size(FolioTouch.MIN.dp)
+                                    .clip(CircleShape)
+                                    .clickable(onClickLabel = top.label) { launch(top) }
+                                    .testTag("spotlight-inline-hit"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                AppIcon(top, top.label, Modifier.size(32.dp).clip(RoundedCornerShape(9.dp)))
+                            }
+                        }
+                        if (com.folioplus.fork.core.ForkFeatureFlags.SPOTLIGHT_BYOK_AI) {
+                            val chipSelected = aiState.active || aiSessionActive
+                            Row(
+                                Modifier
+                                    .padding(horizontal = FolioSpace.HAIR.dp)
+                                    .heightIn(min = 32.dp)
+                                    .liquidGlassSquish(aiChipInteraction, intensity = 1.0f)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (chipSelected) LocalAccent.current.ink.copy(alpha = 0.24f)
+                                        else inkColor.copy(alpha = 0.12f),
+                                        CircleShape,
+                                    )
+                                    .border(
+                                        1.dp,
+                                        if (chipSelected) LocalAccent.current.ink.copy(alpha = 0.65f)
+                                        else paletteTone.specularTintRgb.copy(alpha = 0.35f),
+                                        CircleShape,
+                                    )
+                                    .clickable(interactionSource = aiChipInteraction, indication = null) {
+                                        val clean = com.folioplus.fork.spotlight.SpotlightByokPolicy.stripQuestionPrefix(q) ?: q
+                                        when {
+                                            !hasByokKey -> {
+                                                aiJob?.cancel()
+                                                onClose()
+                                                onOpenFolioSetting(CustomizationPage.SEARCH, context.getString(R.string.byok_ai_card_title))
+                                            }
+                                            aiState.active && clean.isEmpty() -> {
+                                                dismissAiSession()
+                                            }
+                                            clean.isNotEmpty() -> {
+                                                submitByokTurn(clean, clean, resetHistory = !aiSessionActive)
+                                            }
+                                            else -> {
+                                                if (!query.startsWith("?")) query = "? $query"
+                                                fieldScope.launch { raiseKeyboard() }
+                                            }
+                                        }
+                                    }
+                                    .padding(horizontal = FolioSpace.COMPACT.dp, vertical = 5.dp)
+                                    .testTag("spotlight-ai-chip"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(FolioSpace.HAIR.dp),
+                            ) {
+                                Icon(
+                                    Icons.Rounded.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = if (chipSelected) LocalAccent.current.ink else inkColor.copy(alpha = 0.85f),
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = stringResource(R.string.spotlight_ai_chip),
+                                    color = if (chipSelected) LocalAccent.current.ink else inkColor,
+                                    fontSize = FolioType.FOOTNOTE.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                        if (query.isNotEmpty()) {
+                            Box(
+                                Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .clickable { query = "" }
+                                    .testTag("spotlight-cancel"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Rounded.Cancel, stringResource(R.string.clear_text), tint = secondaryInk, modifier = Modifier.size(20.dp))
+                            }
+                        } else {
+                            Box(
+                                Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .clickable { focusManager.clearFocus(force = true); keyboard?.hide(); onClose() }
+                                    .testTag("spotlight-cancel"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Rounded.Close, stringResource(R.string.cancel), tint = secondaryInk, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+
+                    val resultsState = androidx.compose.foundation.lazy.rememberLazyListState()
+                    if (!inlineHit) {
+                        androidx.compose.material3.HorizontalDivider(color = inkColor.copy(alpha = 0.14f))
+                        LazyColumn(
+                            Modifier
+                                .fillMaxWidth()
+                                .weight(1f, fill = false)
+                                .edgeFade(resultsState),
+                            state = resultsState,
+                            verticalArrangement = Arrangement.spacedBy(FolioSpace.COMFY.dp),
+                            contentPadding = PaddingValues(FolioSpace.MEDIUM.dp),
+                        ) {
+                if (aiState.active && com.folioplus.fork.core.ForkFeatureFlags.SPOTLIGHT_BYOK_AI) {
+                    item("byok-answer-card") {
+                        com.folioplus.fork.spotlight.SpotlightByokAnswerCard(
+                            state = aiState,
+                            providerModelBadge = byokBadge,
+                            copied = aiCopied,
+                            look = spotLook,
+                            onStop = {
+                                aiJob?.cancel()
+                                val partial = aiState.streamingText.trim()
+                                val updatedTurns = if (partial.isNotEmpty()) {
+                                    com.folioplus.fork.spotlight.ByokClient.capHistory(
+                                        aiState.turns + com.folioplus.fork.spotlight.ByokTurn(
+                                            com.folioplus.fork.spotlight.ByokRole.ASSISTANT,
+                                            aiState.streamingText,
+                                        ),
+                                    )
+                                } else aiState.turns
+                                aiState = aiState.copy(turns = updatedTurns, streamingText = "", isThinking = false)
+                            },
+                            onCopy = {
+                                val textToCopy = aiState.latestAnswerText
+                                if (textToCopy.isNotEmpty()) {
+                                    runCatching {
+                                        val cm = context.getSystemService(android.content.ClipboardManager::class.java)
+                                        cm?.setPrimaryClip(android.content.ClipData.newPlainText("Duolio AI", textToCopy)) // english-only
+                                        aiCopied = true
+                                    }
+                                }
+                            },
+                            onCopyCode = { code ->
+                                runCatching {
+                                    val cm = context.getSystemService(android.content.ClipboardManager::class.java)
+                                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("Duolio Code", code)) // english-only
+                                }
+                            },
+                            onRegenerate = {
+                                val trimmedTurns = if (aiState.turns.lastOrNull()?.role == com.folioplus.fork.spotlight.ByokRole.ASSISTANT) {
+                                    aiState.turns.dropLast(1)
+                                } else aiState.turns
+                                val lastUser = trimmedTurns.lastOrNull { it.role == com.folioplus.fork.spotlight.ByokRole.USER }?.text
+                                    ?: aiState.queryToRun
+                                if (lastUser.isNotEmpty()) {
+                                    submitByokTurn(
+                                        queryText = lastUser,
+                                        promptLabel = aiState.promptLabel,
+                                        systemPromptOverride = aiState.systemPrompt,
+                                        turnsOverride = trimmedTurns,
+                                    )
+                                }
+                            },
+                            onFollowUp = { followUp ->
+                                submitByokTurn(followUp, followUp, resetHistory = false)
+                            },
+                            onDismiss = {
+                                dismissAiSession()
+                                fieldScope.launch { raiseKeyboard() }
+                            },
+                            onOpenSettings = {
+                                aiJob?.cancel()
+                                onClose()
+                                onOpenFolioSetting(CustomizationPage.SEARCH, context.getString(R.string.byok_ai_card_title))
+                            },
+                        )
                     }
                 }
-                if (query.isNotEmpty()) Box(Modifier.minimumInteractiveComponentSize().size(44.dp).clip(CircleShape).clickable { query = "" }, contentAlignment = Alignment.Center) {
-                    Icon(Icons.Rounded.Cancel, stringResource(R.string.clear_text), tint = Color.White.copy(alpha = .6f), modifier = Modifier.size(20.dp))
-                }
-            }
-            Text(stringResource(R.string.cancel), color = Color.White, fontSize = FolioType.BODY.sp,
-                modifier = Modifier.padding(start = FolioSpace.HAIR.dp).heightIn(min = 48.dp).clip(RoundedCornerShape(FolioRadius.CONTROL.dp))
-                    .clickable { focusManager.clearFocus(force = true); keyboard?.hide(); onClose() }
-                    .padding(horizontal = FolioSpace.MEDIUM.dp, vertical = FolioSpace.COMFY.dp).testTag("spotlight-cancel"))
-            }
-
-            val resultsState = androidx.compose.foundation.lazy.rememberLazyListState()
-            // The keyboard leaves only the field in that state, so nothing below it is drawn to be cut in half.
-            if (!inlineHit) LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).edgeFade(resultsState), state = resultsState, verticalArrangement = Arrangement.spacedBy(FolioSpace.COMFY.dp),
-                contentPadding = PaddingValues(bottom = 24.dp)) {
                 if (q.isEmpty()) {
+                    val clip = clipboardText
+                    if (clip != null && hasByokKey && byokConfig.clipboardQuickChips && !aiState.active) {
+                        item("clipboard-quick-chips") {
+                            com.folioplus.fork.spotlight.SpotlightClipboardQuickChips(
+                                clipboardText = clip,
+                                look = spotLook,
+                                onAction = { action ->
+                                    val (chipLabelRes, promptRes) = when (action) {
+                                        com.folioplus.fork.spotlight.ClipboardQuickAction.TRANSLATE ->
+                                            R.string.byok_chip_translate to R.string.byok_prompt_translate
+                                        com.folioplus.fork.spotlight.ClipboardQuickAction.SUMMARIZE ->
+                                            R.string.byok_chip_summarize to R.string.byok_prompt_summarize
+                                        com.folioplus.fork.spotlight.ClipboardQuickAction.EXPLAIN ->
+                                            R.string.byok_chip_explain to R.string.byok_prompt_explain
+                                    }
+                                    val chipName = context.getString(chipLabelRes)
+                                    val label = "$chipName: ${clip.replace('\n', ' ').take(48)}"
+                                    submitByokTurn(context.getString(promptRes, clip), label, resetHistory = true)
+                                },
+                            )
+                        }
+                    }
                     if (shows(SpotlightSection.SUGGESTIONS) && recent.isNotEmpty()) when (suggestionsShape(aboveKeyboard.value)) {
                         SuggestionsShape.FULL -> item("suggestions") {
                             Section(stringResource(R.string.suggestions)) { AppGrid(recent, launch, fullRows = true) }
@@ -361,6 +763,18 @@ private fun SpotlightContent(state: LauncherState, active: Boolean, onClose: () 
                         SuggestionsShape.NONE -> Unit
                     }
                 } else {
+                    val askQuery = com.folioplus.fork.spotlight.SpotlightByokPolicy.stripQuestionPrefix(q) ?: q
+                    if (hasByokKey && !aiState.active && askQuery.isNotEmpty()) {
+                        item("ask-ai-trigger") {
+                            com.folioplus.fork.spotlight.SpotlightAskAiTriggerCard(
+                                query = askQuery,
+                                modelBadge = byokBadge,
+                                look = spotLook,
+                            ) {
+                                submitByokTurn(askQuery, askQuery, resetHistory = true)
+                            }
+                        }
+                    }
                     math?.takeIf { shows(SpotlightSection.CALCULATOR) }?.let { result -> item("math") {
                         Section(stringResource(R.string.calculator)) {
                             ResultRow(Icons.Rounded.Calculate, "= $result", q) {
@@ -381,7 +795,7 @@ private fun SpotlightContent(state: LauncherState, active: Boolean, onClose: () 
                                 ResultRow(Icons.Rounded.Tune, hit.title, hit.where ?: stringResource(R.string.settings)) { onClose(); onOpenFolioSetting(hit.page, hit.focus) }
                             }
                             if (folioHits.size > FOLIO_SETTING_ROWS) Text(stringResource(R.string.more_in_settings, folioHits.size - FOLIO_SETTING_ROWS),
-                                color = FolioGlass.secondary, fontSize = FolioType.FOOTNOTE.sp, modifier = Modifier.padding(horizontal = FolioSpace.SMALL.dp, vertical = FolioSpace.TINY.dp))
+                                color = secondaryInk, fontSize = FolioType.FOOTNOTE.sp, modifier = Modifier.padding(horizontal = FolioSpace.SMALL.dp, vertical = FolioSpace.TINY.dp))
                         }
                     }
                     if (settingHits.isNotEmpty()) item("settings") {
@@ -411,10 +825,12 @@ private fun SpotlightContent(state: LauncherState, active: Boolean, onClose: () 
                             WebSearchChips(WebSearchTarget.chips(state.searchEngine)) { target -> onClose(); openWebSearch(context, target, q) }
                         }
                     }
-                    if (math == null && appHits.isEmpty() && contacts.isEmpty() && settingHits.isEmpty()) item("none") {
-                        Text(stringResource(R.string.no_results_on_this_phone), color = Color.White.copy(alpha = .6f), fontSize = FolioType.FOOTNOTE.sp,
+                    if (!aiState.active && math == null && appHits.isEmpty() && contacts.isEmpty() && settingHits.isEmpty()) item("none") {
+                        Text(stringResource(R.string.no_results_on_this_phone), color = secondaryInk, fontSize = FolioType.FOOTNOTE.sp,
                             textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
                     }
+                }
+            }
                 }
             }
         }
@@ -424,12 +840,33 @@ private fun SpotlightContent(state: LauncherState, active: Boolean, onClose: () 
 
 @Composable
 private fun Section(title: String?, content: @Composable ColumnScope.() -> Unit) {
+    val tone = com.folioplus.fork.glass.LocalLiquidGlassTone.current
+    val darkTheme = com.folioplus.fork.glass.LiquidGlassToneRegistry.isDarkActive(
+        LocalDuolioLiquidGlassSettings.current.toneMode,
+        androidx.compose.foundation.isSystemInDarkTheme(),
+    )
+    val (nestedFill, nestedBorder) = DuolioPrismalResolver.nestedChildFillAndBorder(darkTheme)
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(FolioSpace.SMALL.dp)) {
-        if (title != null) Text(title, color = FolioGlass.secondary, fontSize = FolioType.FOOTNOTE.sp, fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(start = FolioSpace.TINY.dp))
-        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(FolioRadius.GROUPED_CARD.dp)).background(SpotGlass)
-            .border(FolioGlass.edge, RoundedCornerShape(FolioRadius.GROUPED_CARD.dp)).padding(FolioSpace.COMPACT.dp),
-            verticalArrangement = Arrangement.spacedBy(FolioSpace.HAIR.dp), content = content)
+        if (title != null) Text(
+            title,
+            color = tone.inkColor.copy(alpha = 0.62f),
+            fontSize = FolioType.FOOTNOTE.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(start = FolioSpace.TINY.dp),
+        )
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(FolioRadius.GROUPED_CARD.dp))
+                .background(nestedFill, RoundedCornerShape(FolioRadius.GROUPED_CARD.dp))
+                .border(0.75.dp, nestedBorder, RoundedCornerShape(FolioRadius.GROUPED_CARD.dp)),
+        ) {
+            Column(
+                Modifier.fillMaxWidth().padding(FolioSpace.COMPACT.dp),
+                verticalArrangement = Arrangement.spacedBy(FolioSpace.HAIR.dp),
+                content = content,
+            )
+        }
     }
 }
 
@@ -439,16 +876,24 @@ private fun Section(title: String?, content: @Composable ColumnScope.() -> Unit)
  */
 @Composable
 internal fun WebSearchChips(targets: List<WebSearchTarget>, onPick: (WebSearchTarget) -> Unit) {
+    val tone = com.folioplus.fork.glass.LocalLiquidGlassTone.current
     FlowRow(Modifier.fillMaxWidth().testTag("web-search-chips"), horizontalArrangement = Arrangement.spacedBy(FolioSpace.SMALL.dp),
         verticalArrangement = Arrangement.spacedBy(FolioSpace.SMALL.dp)) {
         targets.forEach { target ->
-            Row(Modifier.clip(RoundedCornerShape(50)).background(SpotGlass)
-                .clickable { onPick(target) }
-                .padding(horizontal = FolioSpace.COMFY.dp, vertical = 9.dp).testTag("web-chip-${target.name}"), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier
+                    .clip(CircleShape)
+                    .background(tone.inkColor.copy(alpha = 0.11f), CircleShape)
+                    .border(0.75.dp, tone.specularTintRgb.copy(alpha = 0.28f), CircleShape)
+                    .clickable { onPick(target) }
+                    .padding(horizontal = FolioSpace.COMFY.dp, vertical = 9.dp)
+                    .testTag("web-chip-${target.name}"),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Icon(if (target.ai) Icons.Rounded.AutoAwesome else Icons.Rounded.Public, null,
-                    tint = Color.White, modifier = Modifier.size(16.dp))
+                    tint = tone.inkColor, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
-                Text(target.label, color = Color.White, fontSize = FolioType.COMPACT.sp)
+                Text(target.label, color = tone.inkColor, fontSize = FolioType.COMPACT.sp)
             }
         }
     }
@@ -472,6 +917,7 @@ private fun SuggestionStrip(apps: List<AppEntry>, onLaunch: (AppEntry) -> Unit) 
 
 @Composable
 private fun AppGrid(apps: List<AppEntry>, onLaunch: (AppEntry) -> Unit, fullRows: Boolean = false) {
+    val inkColor = com.folioplus.fork.glass.LocalLiquidGlassTone.current.inkColor
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         // As many ~84dp app cells as fit (four on a phone, up to eight on a wide column).
         val columns = evenColumnsOnHinge((maxWidth / 84.dp).toInt().coerceIn(4, 8), 4)
@@ -490,7 +936,7 @@ private fun AppGrid(apps: List<AppEntry>, onLaunch: (AppEntry) -> Unit, fullRows
                             }).padding(vertical = FolioSpace.SNUG.dp),
                             horizontalAlignment = Alignment.CenterHorizontally) {
                             AppIcon(app, app.label, Modifier.size(52.dp).clip(RoundedCornerShape(13.dp)))
-                            Text(app.label, color = Color.White, fontSize = FolioType.CAPTION.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            Text(app.label, color = inkColor, fontSize = FolioType.CAPTION.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(top = FolioSpace.TINY.dp, start = FolioSpace.HAIR.dp, end = FolioSpace.HAIR.dp))
                         }
                     }
@@ -503,12 +949,13 @@ private fun AppGrid(apps: List<AppEntry>, onLaunch: (AppEntry) -> Unit, fullRows
 
 @Composable
 private fun TopHit(app: AppEntry, offer: HomeOffer, compact: Boolean = false, onAdd: () -> Unit, onClick: () -> Unit) {
+    val inkColor = com.folioplus.fork.glass.LocalLiquidGlassTone.current.inkColor
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(FolioRadius.CARD.dp)).clickable(onClick = onClick).padding(if (compact) FolioSpace.TINY.dp else FolioSpace.SMALL.dp),
         verticalAlignment = Alignment.CenterVertically) {
         AppIcon(app, null, Modifier.size(if (compact) 44.dp else 56.dp).clip(RoundedCornerShape(FolioRadius.CARD.dp)))
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
-            Text(app.label, color = Color.White, fontSize = FolioType.BODY.sp, fontWeight = FontWeight.SemiBold)
+            Text(app.label, color = inkColor, fontSize = FolioType.BODY.sp, fontWeight = FontWeight.SemiBold)
             val kind = if (app.profileLabel == stringResource(R.string.personal)) stringResource(R.string.application) else stringResource(R.string.profile_app, app.profileLabel)
             // Where the app already is, in words, instead of a button that could do nothing.
             val where = when (offer) {
@@ -522,7 +969,7 @@ private fun TopHit(app: AppEntry, offer: HomeOffer, compact: Boolean = false, on
                 transitionSpec = { androidx.compose.animation.ContentTransform(
                     androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(FolioMotion.FADE_MS)),
                     androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(FolioMotion.FADE_MS))) }) { text ->
-                Text(text, color = Color.White.copy(alpha = .6f), fontSize = FolioType.FOOTNOTE.sp)
+                Text(text, color = inkColor.copy(alpha = .62f), fontSize = FolioType.FOOTNOTE.sp)
             }
         }
         val reduce = LocalReduceMotion.current
@@ -533,22 +980,23 @@ private fun TopHit(app: AppEntry, offer: HomeOffer, compact: Boolean = false, on
                 (if (reduce) androidx.compose.animation.ExitTransition.None else androidx.compose.animation.shrinkHorizontally(FolioMotion.spring(FolioMotion.Quick)))) {
             SpotlightRoundAction(Icons.Rounded.Add, stringResource(R.string.add_to_home), onAdd)
         }
-        Text(stringResource(R.string.open), color = Color.White, fontSize = FolioType.FOOTNOTE.sp, fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = .18f)).padding(horizontal = FolioSpace.COMFY.dp, vertical = FolioSpace.SNUG.dp))
+        Text(stringResource(R.string.open), color = inkColor, fontSize = FolioType.FOOTNOTE.sp, fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.clip(RoundedCornerShape(50)).background(inkColor.copy(alpha = .14f)).padding(horizontal = FolioSpace.COMFY.dp, vertical = FolioSpace.SNUG.dp))
     }
 }
 
 @Composable
 private fun ResultRow(icon: ImageVector, title: String, subtitle: String?, trailing: (@Composable RowScope.() -> Unit)? = null, onClick: () -> Unit) {
+    val inkColor = com.folioplus.fork.glass.LocalLiquidGlassTone.current.inkColor
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(FolioRadius.ROW.dp)).clickable(onClick = onClick).padding(horizontal = FolioSpace.SMALL.dp, vertical = FolioSpace.COMPACT.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(34.dp).clip(RoundedCornerShape(9.dp)).background(Color.White.copy(alpha = .14f)), contentAlignment = Alignment.Center) {
-            Icon(icon, null, tint = Color.White, modifier = Modifier.size(20.dp))
+        Box(Modifier.size(34.dp).clip(RoundedCornerShape(9.dp)).background(inkColor.copy(alpha = .12f)), contentAlignment = Alignment.Center) {
+            Icon(icon, null, tint = inkColor, modifier = Modifier.size(20.dp))
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, color = Color.White, fontSize = FolioType.SUBHEAD.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            subtitle?.let { Text(it, color = Color.White.copy(alpha = .6f), fontSize = FolioType.GROUP_LABEL.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            Text(title, color = inkColor, fontSize = FolioType.SUBHEAD.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            subtitle?.let { Text(it, color = inkColor.copy(alpha = .62f), fontSize = FolioType.GROUP_LABEL.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         }
         trailing?.let { Row(horizontalArrangement = Arrangement.spacedBy(FolioSpace.SMALL.dp), content = it) }
     }
@@ -556,10 +1004,11 @@ private fun ResultRow(icon: ImageVector, title: String, subtitle: String?, trail
 
 @Composable
 private fun SpotlightRoundAction(icon: ImageVector, label: String, onClick: () -> Unit) {
+    val inkColor = com.folioplus.fork.glass.LocalLiquidGlassTone.current.inkColor
     // The circle is still 36 dp; the tap is 48 (A11Y-1). The target is the box around it, not the circle.
     Box(Modifier.size(FolioTouch.MIN.dp).clickable(onClickLabel = label, onClick = onClick), contentAlignment = Alignment.Center) {
-        Box(Modifier.size(36.dp).clip(CircleShape).background(Color.White.copy(alpha = .16f)), contentAlignment = Alignment.Center) {
-            Icon(icon, label, tint = Color.White, modifier = Modifier.size(18.dp))
+        Box(Modifier.size(36.dp).clip(CircleShape).background(inkColor.copy(alpha = .14f)), contentAlignment = Alignment.Center) {
+            Icon(icon, label, tint = inkColor, modifier = Modifier.size(18.dp))
         }
     }
 }

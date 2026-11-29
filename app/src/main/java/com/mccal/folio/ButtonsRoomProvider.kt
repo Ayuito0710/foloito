@@ -52,7 +52,7 @@ class ButtonsRoomProvider : ContentProvider() {
     }.getOrDefault(0f)
 
     override fun getType(uri: Uri): String? =
-        if (uri.path?.trim('/') == PATH) "vnd.android.cursor.item/vnd.com.mccal.folio.room" else null
+        if (uri.path?.trim('/') == PATH) "vnd.android.cursor.item/vnd.com.duolio.launcher.room" else null
 
     // Read-only, on purpose: nothing outside Folio decides where Folio's buttons are.
     override fun insert(uri: Uri, values: ContentValues?): Uri? = null

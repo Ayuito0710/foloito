@@ -296,7 +296,8 @@ internal enum class FeatureGate(
      * the signed release, and a supporter whose code carries the `beta` scope with early access still switched on.
      */
     fun isOpen(context: Context): Boolean =
-        open ||
+        com.folioplus.fork.core.ForkConfig.UNLOCK_ALL_SUPPORTER_FEATURES || // [FOLIO+]
+            open ||
             MarketFeature.isDevBuild(context.packageName) ||
             runCatching { Supporter.has(context, BetaCodes.SCOPE_BETA) }.getOrDefault(false)
 

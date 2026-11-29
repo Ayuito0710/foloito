@@ -2,6 +2,9 @@
 
 package com.mccal.folio
 
+import com.folioplus.fork.controlcenter.ccHeaderDragDismiss
+import com.folioplus.fork.glass.liquidGlassSurface
+
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -224,8 +227,8 @@ internal fun TopPanels(panel: ShadePanel?, progress: () -> Float, status: Device
             // Taps on gaps inside the panel must not fall through to the scrim and close it. Control Center's own margins (beside and around the grid) are
             // the exception: a tap there closes it, as a tap outside does; the grid and the page strip take their own taps (see ControlCenter).
             .pointerInput(which) { detectTapGestures(onTap = if (which == ShadePanel.QUICK_SETTINGS) ({ _: androidx.compose.ui.geometry.Offset -> closeBy(PanelClose.TAP_OUTSIDE) }) else null) }
-            // A swipe up that starts in Control Center's margins is the same swipe as one under it (it used to count as a tap there and close the panel from any page).
-            .then(if (open) pullGesture else Modifier)
+            // In Control Center Overhaul, vertical drags inside the panel switch pages; dismiss drags belong strictly to header/Page-0 overscroll.
+            .then(if (open && (which == ShadePanel.NOTIFICATIONS || !com.folioplus.fork.core.ForkFeatureFlags.CONTROL_CENTER_OVERHAUL)) pullGesture else Modifier) // [FOLIO+]
             .graphicsLayer {
                 val p = progress()
                 val pulled = pull.offset
@@ -737,8 +740,8 @@ private val CcLook.tile: Color
 /** A round toggle at rest: Solid keeps the lighter disc it always had on its dark modules. */
 private val CcLook.toggleOff: Color @Composable get() = if (this == CcLook.SOLID) Color.White.copy(alpha = .16f) else tile
 private val CcLook.edge: androidx.compose.foundation.BorderStroke get() = when (this) {
-    CcLook.CLEAR -> androidx.compose.foundation.BorderStroke(1.dp, androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color.White.copy(alpha = .42f), Color.White.copy(alpha = .12f))))
-    CcLook.FROSTED -> androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .14f))
+    CcLook.CLEAR -> androidx.compose.foundation.BorderStroke(0.85.dp, androidx.compose.ui.graphics.Brush.linearGradient(listOf(FolioGlass.specularTop.copy(alpha = .42f), FolioGlass.specularTop.copy(alpha = .12f))))
+    CcLook.FROSTED -> androidx.compose.foundation.BorderStroke(0.85.dp, FolioGlass.specularTop.copy(alpha = .14f))
     CcLook.SOLID -> FolioGlass.edge
 }
 
@@ -879,7 +882,11 @@ internal enum class CcControl(@androidx.annotation.StringRes val label: Int) {
     // Apple's other tiles that open a system page or app without any special permission.
     CAST(R.string.screen_mirroring), DISPLAY(R.string.display), ACCESSIBILITY(R.string.accessibility), RECORDER(R.string.recorder), LOCATION(R.string.location), VPN(R.string.vpn),
     // Tiles that show a value and step through it on a tap (see [CcValue]), or switch something Android keeps behind a permission (see [DeviceControls]).
-    SOUND_MODE(R.string.sound_mode), SCREEN_TIMEOUT(R.string.screen_timeout), NIGHT_LIGHT(R.string.night_light);
+    SOUND_MODE(R.string.sound_mode), SCREEN_TIMEOUT(R.string.screen_timeout), NIGHT_LIGHT(R.string.night_light),
+    // Fork (#Task 2.4 / #Task 2.5): Root system switches, Caffeine wake hold, Screen Record, and AI Spotlight launcher.
+    NFC(R.string.cc_nfc), DARK_MODE(R.string.cc_dark_mode), PRIVATE_DNS(R.string.cc_private_dns), WIRELESS_ADB(R.string.cc_wireless_adb), // [FOLIO+]
+    FIVE_G_LTE(R.string.cc_five_g_lte), CAFFEINE(R.string.cc_caffeine), SCREEN_RECORD(R.string.cc_screen_record), AI_ASK(R.string.cc_ai_ask),
+    REFRESH_RATE(R.string.cc_refresh_rate), POWER_MENU(R.string.cc_power_menu);
 
     companion object {
         val DEFAULTS = listOf(ROTATION, DND, FLASHLIGHT, CAMERA, TIMER, CALCULATOR, SCREENSHOT, SYSTEM).map { it.name }
@@ -913,6 +920,16 @@ private fun CcControl.icon(): ImageVector = when (this) {
     CcControl.SOUND_MODE -> Icons.Rounded.NotificationsActive
     CcControl.SCREEN_TIMEOUT -> Icons.Rounded.Timelapse
     CcControl.NIGHT_LIGHT -> Icons.Rounded.WbTwilight
+    CcControl.NFC -> Icons.Rounded.Nfc // [FOLIO+]
+    CcControl.DARK_MODE -> Icons.Rounded.DarkMode
+    CcControl.PRIVATE_DNS -> Icons.Rounded.Dns
+    CcControl.WIRELESS_ADB -> Icons.Rounded.DeveloperMode
+    CcControl.FIVE_G_LTE -> Icons.Rounded.CellTower
+    CcControl.CAFFEINE -> Icons.Rounded.LocalCafe
+    CcControl.SCREEN_RECORD -> Icons.Rounded.Videocam
+    CcControl.AI_ASK -> Icons.Rounded.AutoAwesome
+    CcControl.REFRESH_RATE -> Icons.Rounded.Speed
+    CcControl.POWER_MENU -> Icons.Rounded.PowerSettingsNew
 }
 
 /**
@@ -978,14 +995,113 @@ private fun ControlCenter(modifier: Modifier, status: DeviceStatus, controlNames
     // "Edit controls" in Settings opens the panel in edit mode, on the first page.
     val editRequested = remember { v2 && CcEditRequest.take() }
     val closeScope = rememberCoroutineScope()
+    val overhaul = com.folioplus.fork.core.ForkFeatureFlags.CONTROL_CENTER_OVERHAUL // [FOLIO+]
+    val rootEnabled = com.folioplus.fork.core.ForkFeatureFlags.ROOT_SYSTEM_BRIDGE
+    val caffeineState by com.folioplus.fork.controlcenter.CaffeineController.state.collectAsStateWithLifecycle()
+    var rootRefreshTick by remember { mutableIntStateOf(0) }
+    var powerSheetOpen by remember { mutableStateOf(false) }
+    var wifiOverride by remember(status.wifiConnected, status.airplane, rootRefreshTick) { mutableStateOf<Boolean?>(null) }
+    var dataOverride by remember(status.cellularLevel, status.airplane, rootRefreshTick) { mutableStateOf<Boolean?>(null) }
+    var btOverride by remember(controls.bluetoothOn, rootRefreshTick) { mutableStateOf<Boolean?>(null) }
+    var airplaneOverride by remember(status.airplane, rootRefreshTick) { mutableStateOf<Boolean?>(null) }
+    var hotspotOverride by remember(rootRefreshTick) { mutableStateOf<Boolean?>(null) }
+    var locationOverride by remember(rootRefreshTick) { mutableStateOf<Boolean?>(null) }
+    var nfcOverride by remember(rootRefreshTick) { mutableStateOf<Boolean?>(null) }
+    var darkOverride by remember(rootRefreshTick) { mutableStateOf<Boolean?>(null) }
+    var dnsOverride by remember(rootRefreshTick) { mutableStateOf<com.folioplus.fork.root.PrivateDnsState?>(null) }
+    var adbOverride by remember(rootRefreshTick) { mutableStateOf<Boolean?>(null) }
+    var lteOverride by remember(rootRefreshTick) { mutableStateOf<Boolean?>(null) }
+    var powerSaveOverride by remember(controls.powerSaveOn, rootRefreshTick) { mutableStateOf<Boolean?>(null) }
+    var nightLightOverride by remember(controls.nightLightOn, rootRefreshTick) { mutableStateOf<Boolean?>(null) }
+    var refreshOverrideLabel by remember(rootRefreshTick) { mutableStateOf<String?>(null) } // [FOLIO+]
+    var refreshOverrideLocked by remember(rootRefreshTick) { mutableStateOf<Boolean?>(null) }
+    var timeoutOverrideMs by remember(controls.screenTimeoutMs, rootRefreshTick) { mutableStateOf<Int?>(null) }
+    val refreshRateState = remember(rootRefreshTick) { com.folioplus.fork.controlcenter.RootPowerActions.readRefreshRateState(context) }
+
+    val effectiveWifi = wifiOverride ?: (status.wifiConnected && !status.airplane)
+    val effectiveData = dataOverride ?: (!status.airplane && com.folioplus.fork.root.RootSystemBridge.isMobileDataEnabled(context))
+    val effectiveBt = btOverride ?: controls.bluetoothOn
+    val effectiveAirplane = airplaneOverride ?: status.airplane
+    val effectiveHotspot = remember(hotspotOverride, rootRefreshTick) { hotspotOverride ?: com.folioplus.fork.root.RootSystemBridge.isHotspotEnabled(context) }
+    val effectiveLocation = remember(locationOverride, rootRefreshTick) { locationOverride ?: com.folioplus.fork.root.RootSystemBridge.isLocationEnabled(context) }
+    val effectiveNfc = remember(nfcOverride, rootRefreshTick) { nfcOverride ?: com.folioplus.fork.root.RootSystemBridge.isNfcEnabled(context) }
+    val effectiveDark = remember(darkOverride, rootRefreshTick) { darkOverride ?: com.folioplus.fork.root.RootSystemBridge.isDarkModeEnabled(context) }
+    val effectiveDnsPair = remember(dnsOverride, rootRefreshTick) {
+        val (savedMode, host) = com.folioplus.fork.root.RootSystemBridge.readPrivateDnsState(context)
+        (dnsOverride ?: savedMode) to host
+    }
+    val effectiveAdb = remember(adbOverride, rootRefreshTick) { adbOverride ?: com.folioplus.fork.root.RootSystemBridge.isWirelessAdbEnabled(context) }
+    val effectiveLte = remember(lteOverride, rootRefreshTick) { lteOverride ?: com.folioplus.fork.root.RootSystemBridge.isLteOnlyPreferred(context) }
+    val effectivePowerSave = powerSaveOverride ?: controls.powerSaveOn
+    val effectiveNightLight = nightLightOverride ?: controls.nightLightOn
+
+    fun tryRootCommand(
+        command: String,
+        optimistic: () -> Unit = {},
+        fallback: () -> Unit = {},
+        onComplete: (com.folioplus.fork.root.RootExecResult) -> Unit = {},
+    ) {
+        if (!rootEnabled || !com.folioplus.fork.root.RootSystemBridge.engine.canAttemptRoot(context)) {
+            fallback()
+            return
+        }
+        optimistic()
+        closeScope.launch {
+            if (!com.folioplus.fork.root.RootSystemBridge.isRootReadyNow(context)) {
+                val probed = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    com.folioplus.fork.root.RootSystemBridge.engine.probeSync(context)
+                }
+                if (probed != com.folioplus.fork.root.RootPrivilegeStatus.GRANTED) {
+                    rootRefreshTick++
+                    fallback()
+                    return@launch
+                }
+            }
+            val result = com.folioplus.fork.root.RootSystemBridge.engine.execute(context, command)
+            kotlinx.coroutines.delay(250L)
+            rootRefreshTick++
+            onComplete(result)
+            if (!result.success) fallback()
+        }
+    }
+
+    fun openAndroidSettings(key: String) = open(com.folioplus.fork.root.RootSystemBridge.settingsIntentFor(context, key))
+    fun longPressKey(control: CcControl): String? = when (control) {
+        CcControl.ROTATION -> "ROTATION"
+        CcControl.DND -> "DND"
+        CcControl.HOTSPOT -> "HOTSPOT"
+        CcControl.BATTERY_SAVER -> "BATTERY_SAVER"
+        CcControl.DISPLAY, CcControl.SCREEN_TIMEOUT -> "DISPLAY"
+        CcControl.LOCATION -> "LOCATION"
+        CcControl.VPN -> "VPN"
+        CcControl.SOUND_MODE -> "SOUND_MODE"
+        CcControl.NIGHT_LIGHT -> "NIGHT_LIGHT"
+        CcControl.NFC -> "NFC"
+        CcControl.DARK_MODE -> "DARK_MODE"
+        CcControl.PRIVATE_DNS -> "PRIVATE_DNS"
+        CcControl.WIRELESS_ADB -> "WIRELESS_ADB"
+        CcControl.FIVE_G_LTE -> "FIVE_G_LTE"
+        CcControl.REFRESH_RATE -> "DISPLAY"
+        CcControl.POWER_MENU, CcControl.SETTINGS, CcControl.SYSTEM -> "SETTINGS"
+        else -> null
+    }
 
     fun isOn(control: CcControl) = when (control) {
         CcControl.ROTATION -> controls.rotationLocked
         CcControl.DND -> controls.dndOn
         CcControl.FLASHLIGHT -> controls.torchOn
-        CcControl.BATTERY_SAVER -> controls.powerSaveOn
-        CcControl.NIGHT_LIGHT -> controls.nightLightOn
+        CcControl.HOTSPOT -> effectiveHotspot // [FOLIO+]
+        CcControl.LOCATION -> effectiveLocation
+        CcControl.BATTERY_SAVER -> effectivePowerSave
+        CcControl.NIGHT_LIGHT -> effectiveNightLight
         CcControl.SOUND_MODE -> controls.ringer != AudioManager.RINGER_MODE_NORMAL
+        CcControl.NFC -> effectiveNfc
+        CcControl.DARK_MODE -> effectiveDark
+        CcControl.PRIVATE_DNS -> effectiveDnsPair.first != com.folioplus.fork.root.PrivateDnsState.OFF
+        CcControl.WIRELESS_ADB -> effectiveAdb
+        CcControl.FIVE_G_LTE -> effectiveLte
+        CcControl.CAFFEINE -> caffeineState.active
+        CcControl.REFRESH_RATE -> refreshOverrideLocked ?: refreshRateState.isCustomLocked // [FOLIO+]
         else -> false
     }
     // The value a tile holds, read while composing so it follows the phone (the ringer and the timeout are re-read when they change).
@@ -995,8 +1111,16 @@ private fun ControlCenter(modifier: Modifier, status: DeviceStatus, controlNames
             AudioManager.RINGER_MODE_VIBRATE -> CcValue(Icons.Rounded.Vibration, context.getString(R.string.ringer_vibrate))
             else -> CcValue(Icons.Rounded.NotificationsActive, context.getString(R.string.ringer_ring))
         }
-        CcControl.SCREEN_TIMEOUT -> CcValue(null, ccTimeoutLabel(controls.screenTimeoutMs).let { (n, minutes) ->
-            if (n == 0) "" else if (n < 0) context.getString(R.string.timeout_never) else context.getString(if (minutes) R.string.timeout_minutes else R.string.timeout_seconds, n) })
+        CcControl.SCREEN_TIMEOUT -> CcValue(null, com.folioplus.fork.controlcenter.RootPowerActions.formatTimeoutChip(timeoutOverrideMs ?: controls.screenTimeoutMs))
+        CcControl.REFRESH_RATE -> CcValue(null, refreshOverrideLabel ?: refreshRateState.badgeLabel) // [FOLIO+]
+        CcControl.PRIVATE_DNS -> CcValue(null, when (effectiveDnsPair.first) { // [FOLIO+]
+            com.folioplus.fork.root.PrivateDnsState.OFF -> context.getString(R.string.cc_dns_off)
+            com.folioplus.fork.root.PrivateDnsState.OPPORTUNISTIC -> context.getString(R.string.cc_dns_auto)
+            com.folioplus.fork.root.PrivateDnsState.HOSTNAME -> effectiveDnsPair.second.substringBefore('.')
+        })
+        CcControl.WIRELESS_ADB -> CcValue(null, context.getString(if (effectiveAdb) R.string.cc_adb_wifi else R.string.cc_dns_off))
+        CcControl.FIVE_G_LTE -> CcValue(null, context.getString(if (effectiveLte) R.string.cc_net_lte_only else R.string.cc_net_auto_5g))
+        CcControl.CAFFEINE -> CcValue(null, com.folioplus.fork.controlcenter.CaffeineController.formatBadge(context, caffeineState) ?: context.getString(R.string.cc_caffeine_off))
         else -> CcValue.NONE
     }
     fun accent(control: CcControl) = when (control) {
@@ -1005,6 +1129,13 @@ private fun ControlCenter(modifier: Modifier, status: DeviceStatus, controlNames
         CcControl.BATTERY_SAVER -> AccentOrange
         CcControl.SOUND_MODE -> AccentRed
         CcControl.NIGHT_LIGHT -> AccentOrange
+        CcControl.HOTSPOT, CcControl.LOCATION, CcControl.NFC, CcControl.PRIVATE_DNS -> AccentBlue // [FOLIO+]
+        CcControl.FIVE_G_LTE -> AccentGreen
+        CcControl.WIRELESS_ADB -> AccentPurple
+        CcControl.CAFFEINE -> AccentOrange
+        CcControl.DARK_MODE -> AccentPurple
+        CcControl.REFRESH_RATE -> AccentBlue // [FOLIO+]
+        CcControl.POWER_MENU -> AccentRed
         else -> Color.White
     }
     fun runNow(control: CcControl) {
@@ -1024,28 +1155,167 @@ private fun ControlCenter(modifier: Modifier, status: DeviceStatus, controlNames
                 open(target)
             }
             // Close first so the panel isn't in the screenshot.
-            // (A main-thread post, not a composition scope: the panel leaves composition as it closes.)
-            CcControl.SCREENSHOT -> { closeFor(PanelClose.CONTROL); android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                if (!SystemShadeAccessibilityService.global(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT))
-                    IslandEvents.notice(context, context.getString(R.string.needs_accessibility_service)) }, 450) }
-            CcControl.LOCK -> { closeFor(PanelClose.CONTROL); if (!SystemShadeAccessibilityService.global(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN)) onSystem() }
+            CcControl.SCREENSHOT -> { // [FOLIO+]
+                closeFor(PanelClose.CONTROL)
+                if (rootEnabled && com.folioplus.fork.root.RootSystemBridge.isRootReadyNow(context)) {
+                    closeScope.launch {
+                        kotlinx.coroutines.delay(950L)
+                        if (!com.folioplus.fork.root.RootSystemBridge.takeRootScreenshot(context)) {
+                            SystemShadeAccessibilityService.global(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT)
+                        }
+                    }
+                } else {
+                    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                        if (!SystemShadeAccessibilityService.global(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT))
+                            IslandEvents.notice(context, context.getString(R.string.needs_accessibility_service))
+                    }, 450)
+                }
+            }
+            CcControl.LOCK -> {
+                closeFor(PanelClose.CONTROL)
+                if (rootEnabled && com.folioplus.fork.root.RootSystemBridge.isRootReadyNow(context)) { // [FOLIO+]
+                    tryRootCommand(com.folioplus.fork.root.RootCommandBuilder.powerCommand(com.folioplus.fork.root.RootPowerAction.LOCK_SCREEN),
+                        fallback = { if (!SystemShadeAccessibilityService.global(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN)) onSystem() })
+                } else if (!SystemShadeAccessibilityService.global(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN)) onSystem()
+            }
             CcControl.WALLET -> launchFirst(CcControl.WALLETS)?.let(open)
             CcControl.NOTES -> launchFirst(CcControl.NOTE_APPS)?.let(open)
-            CcControl.HOTSPOT -> open(Intent("android.settings.TETHER_SETTINGS").takeIf { it.resolveActivity(context.packageManager) != null }
-                ?: Intent(Settings.ACTION_WIRELESS_SETTINGS))
-            CcControl.BATTERY_SAVER -> open(Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS))
+            CcControl.HOTSPOT -> tryRootCommand( // [FOLIO+]
+                com.folioplus.fork.root.RootCommandBuilder.hotspotCommand(!effectiveHotspot),
+                optimistic = { hotspotOverride = !effectiveHotspot },
+                fallback = { open(Intent("android.settings.TETHER_SETTINGS").takeIf { it.resolveActivity(context.packageManager) != null } ?: Intent(Settings.ACTION_WIRELESS_SETTINGS)) },
+            )
+            CcControl.BATTERY_SAVER -> tryRootCommand( // [FOLIO+]
+                com.folioplus.fork.root.RootCommandBuilder.batterySaverCommand(!effectivePowerSave),
+                optimistic = { powerSaveOverride = !effectivePowerSave },
+                fallback = { open(Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS)) },
+            )
             CcControl.SETTINGS -> open(Intent(Settings.ACTION_SETTINGS))
             CcControl.SYSTEM -> { closeFor(PanelClose.CONTROL); onSystem() }
             CcControl.CAST -> openFirst(R.string.screen_mirroring, listOf(Intent(Settings.ACTION_CAST_SETTINGS)))
             CcControl.DISPLAY -> open(Intent(Settings.ACTION_DISPLAY_SETTINGS))
             CcControl.ACCESSIBILITY -> open(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             CcControl.RECORDER -> openFirst(R.string.recorder, listOf(Intent(MediaStore.Audio.Media.RECORD_SOUND_ACTION)))
-            CcControl.LOCATION -> open(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+            CcControl.LOCATION -> tryRootCommand( // [FOLIO+]
+                com.folioplus.fork.root.RootCommandBuilder.locationCommand(!effectiveLocation),
+                optimistic = { locationOverride = !effectiveLocation },
+                fallback = { open(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) },
+            )
             CcControl.VPN -> open(Intent(Settings.ACTION_VPN_SETTINGS))
-            CcControl.SOUND_MODE -> if (!controls.cycleRinger()) open(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
-            CcControl.SCREEN_TIMEOUT -> if (!controls.cycleScreenTimeout()) open(controls.writeSettingsIntent())
-            // Switches Night Light itself when Folio has been given the secure-settings permission (one adb grant, as the System Bridge does); otherwise opens its page.
-            CcControl.NIGHT_LIGHT -> if (!controls.toggleNightLight()) openFirst(R.string.night_light, listOf(Intent("android.settings.NIGHT_DISPLAY_SETTINGS"), Intent(Settings.ACTION_DISPLAY_SETTINGS)))
+            CcControl.SOUND_MODE -> if (!controls.cycleRinger()) { // [FOLIO+]
+                val nextMode = ccNextRinger(controls.ringer, canSilent = true)
+                tryRootCommand(com.folioplus.fork.root.RootCommandBuilder.soundModeCommand(nextMode),
+                    fallback = { open(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)) })
+            }
+            CcControl.SCREEN_TIMEOUT -> { // [FOLIO+]
+                val curMs = timeoutOverrideMs ?: controls.screenTimeoutMs
+                val nextMs = com.folioplus.fork.controlcenter.RootPowerActions.nextExtendedTimeoutMs(curMs)
+                if (!android.provider.Settings.System.canWrite(context) &&
+                    !com.folioplus.fork.controlcenter.RootPowerActions.canUseRootBridge(context)
+                ) {
+                    open(controls.writeSettingsIntent())
+                } else {
+                    timeoutOverrideMs = nextMs
+                    closeScope.launch {
+                        val applied = com.folioplus.fork.controlcenter.RootPowerActions.applyScreenTimeout(context, nextMs)
+                        if (!applied) {
+                            timeoutOverrideMs = null
+                            open(controls.writeSettingsIntent())
+                        } else {
+                            kotlinx.coroutines.delay(250L)
+                            rootRefreshTick++
+                        }
+                    }
+                }
+            }
+            CcControl.REFRESH_RATE -> { // [FOLIO+]
+                val nextTarget = com.folioplus.fork.controlcenter.RootPowerActions.nextRefreshRateTarget(
+                    currentPeakHz = refreshRateState.peakHz,
+                    currentMinHz = refreshRateState.minHz,
+                    supportedHz = refreshRateState.supportedHz,
+                )
+                if (!com.folioplus.fork.controlcenter.RootPowerActions.canUseRootBridge(context)) {
+                    open(Intent(Settings.ACTION_DISPLAY_SETTINGS))
+                } else {
+                    refreshOverrideLabel = nextTarget.badgeLabel
+                    refreshOverrideLocked = nextTarget.isCustomLocked
+                    closeScope.launch {
+                        val applied = com.folioplus.fork.controlcenter.RootPowerActions.applyRefreshRate(context, nextTarget)
+                        if (!applied) {
+                            refreshOverrideLabel = null
+                            refreshOverrideLocked = null
+                            open(Intent(Settings.ACTION_DISPLAY_SETTINGS))
+                        } else {
+                            kotlinx.coroutines.delay(250L)
+                            rootRefreshTick++
+                        }
+                    }
+                }
+            }
+            CcControl.POWER_MENU -> { // [FOLIO+]
+                powerSheetOpen = true
+            }
+            // Switches Night Light itself when Folio holds WRITE_SECURE_SETTINGS or Root is active; otherwise opens its page.
+            CcControl.NIGHT_LIGHT -> if (!controls.toggleNightLight()) tryRootCommand( // [FOLIO+]
+                com.folioplus.fork.root.RootCommandBuilder.nightLightCommand(!effectiveNightLight),
+                optimistic = { nightLightOverride = !effectiveNightLight },
+                fallback = { openFirst(R.string.night_light, listOf(Intent("android.settings.NIGHT_DISPLAY_SETTINGS"), Intent(Settings.ACTION_DISPLAY_SETTINGS))) },
+            )
+            CcControl.NFC -> tryRootCommand( // [FOLIO+]
+                com.folioplus.fork.root.RootCommandBuilder.nfcCommand(!effectiveNfc),
+                optimistic = { nfcOverride = !effectiveNfc },
+                fallback = { open(Intent(Settings.ACTION_NFC_SETTINGS)) },
+            )
+            CcControl.DARK_MODE -> tryRootCommand( // [FOLIO+]
+                com.folioplus.fork.root.RootCommandBuilder.darkModeCommand(!effectiveDark),
+                optimistic = { darkOverride = !effectiveDark },
+                fallback = { open(Intent(Settings.ACTION_DISPLAY_SETTINGS)) },
+            )
+            CcControl.PRIVATE_DNS -> { // [FOLIO+]
+                val nextMode = com.folioplus.fork.root.RootCommandBuilder.nextPrivateDnsState(effectiveDnsPair.first)
+                val customHost = com.folioplus.fork.root.RootSystemBridge.loadCustomPrivateDnsHost(context)
+                tryRootCommand(
+                    com.folioplus.fork.root.RootCommandBuilder.privateDnsCommand(nextMode, customHost),
+                    optimistic = { dnsOverride = nextMode },
+                    fallback = { open(Intent(Settings.ACTION_WIRELESS_SETTINGS)) },
+                )
+            }
+            CcControl.WIRELESS_ADB -> tryRootCommand( // [FOLIO+]
+                com.folioplus.fork.root.RootCommandBuilder.wirelessAdbCommand(!effectiveAdb),
+                optimistic = { adbOverride = !effectiveAdb },
+                fallback = { open(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) },
+            )
+            CcControl.FIVE_G_LTE -> { // [FOLIO+]
+                val targetLte = !effectiveLte
+                tryRootCommand(
+                    com.folioplus.fork.root.RootCommandBuilder.lteOnlyCommand(targetLte),
+                    optimistic = { lteOverride = targetLte },
+                    fallback = { openAndroidSettings("FIVE_G_LTE") },
+                    onComplete = { res ->
+                        if (!res.success) IslandEvents.notice(context, context.getString(R.string.cc_net_unsupported))
+                    },
+                )
+            }
+            CcControl.CAFFEINE -> com.folioplus.fork.controlcenter.CaffeineController.cycle(context) // [FOLIO+]
+            CcControl.SCREEN_RECORD -> { // [FOLIO+]
+                closeFor(PanelClose.CONTROL)
+                val started = runCatching {
+                    context.startActivity(Intent("com.android.systemui.screenrecord.RECORD_DIALOG").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }.isSuccess
+                if (!started) {
+                    val recService = Intent("com.android.systemui.screenrecord.ScreenRecordDialogActivity").setPackage("com.android.systemui")
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    if (runCatching { context.startActivity(recService) }.isFailure) onSystem()
+                }
+            }
+            CcControl.AI_ASK -> { // [FOLIO+]
+                closeFor(PanelClose.CONTROL)
+                val act = context as? MainActivity
+                if (act != null) act.openSpotlight() else {
+                    SpotlightRequest.request()
+                    runCatching { context.startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                }
+            }
         }
     }
 
@@ -1062,11 +1332,53 @@ private fun ControlCenter(modifier: Modifier, status: DeviceStatus, controlNames
     // The editor on a wide window (FeatureGate.CC_TWO_PANE): the panel on the left and "Add a Control" as a list beside it (CcTwoPane.kt) instead of the floating card.
     val twoPaneGate = remember { FeatureGate.CC_TWO_PANE.isOpen(context) }
     val addFeed = remember { CcAddPaneFeed() }
+    val effectiveRail = options.rail || overhaul // [FOLIO+]
     // The panel keeps the columns it has outside the editor, so the pane must be wide enough for them at the touch size; if not, the editor stays one pane.
     val keepColumnsMin = { containerDp: Float, heightDp: Float? ->
         val cell = (size.cell + if (wide) 8.dp else 0.dp).value
-        val columns = controlCenterGrid(containerDp, heightDp, chosen.size, focusModes.isNotEmpty(), cell, FolioTouch.MIN.toFloat(), (FolioSpace.LARGE * 2).toFloat(), options.rail).columns
+        val columns = controlCenterGrid(containerDp, heightDp, chosen.size, focusModes.isNotEmpty(), cell, FolioTouch.MIN.toFloat(), (FolioSpace.LARGE * 2).toFloat(), effectiveRail).columns
         controlCenterMinPanelDp(columns, cell, FolioTouch.MIN.toFloat(), (FolioSpace.LARGE * 2).toFloat())
+    }
+    if (powerSheetOpen) { // [FOLIO+]
+        val canRootPower = com.folioplus.fork.root.RootSystemBridge.engine.canAttemptRoot(context)
+        com.folioplus.fork.controlcenter.RootPowerSheetDialog(
+            rootAvailable = canRootPower,
+            onDismiss = { powerSheetOpen = false },
+            onActionConfirmed = { action ->
+                powerSheetOpen = false
+                if (action == com.folioplus.fork.root.RootPowerAction.LOCK_SCREEN &&
+                    !com.folioplus.fork.root.RootSystemBridge.isRootReadyNow(context)
+                ) {
+                    closeFor(PanelClose.CONTROL)
+                    if (!SystemShadeAccessibilityService.global(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN)) {
+                        onSystem()
+                    }
+                } else {
+                    tryRootCommand(
+                        command = com.folioplus.fork.root.RootCommandBuilder.powerCommand(action),
+                        fallback = {
+                            if (action == com.folioplus.fork.root.RootPowerAction.LOCK_SCREEN) {
+                                closeFor(PanelClose.CONTROL)
+                                if (!SystemShadeAccessibilityService.global(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN)) onSystem()
+                            } else {
+                                closeFor(PanelClose.CONTROL)
+                                if (!SystemShadeAccessibilityService.global(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_POWER_DIALOG)) onSystem()
+                            }
+                        },
+                    )
+                    if (com.folioplus.fork.root.RootSystemBridge.isRootReadyNow(context)) {
+                        closeFor(PanelClose.CONTROL)
+                    }
+                }
+            },
+            onFallbackSystemMenu = {
+                powerSheetOpen = false
+                closeFor(PanelClose.CONTROL)
+                if (!SystemShadeAccessibilityService.global(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_POWER_DIALOG)) {
+                    onSystem()
+                }
+            },
+        )
     }
     CcTwoPaneHost(modifier, edit.active && twoPaneGate, addFeed, keepColumnsMin) { twoPane, panelSize ->
     BoxWithConstraints(panelSize.testTag("control-center").semantics { isTraversalGroup = true; traversalIndex = 0f }
@@ -1074,9 +1386,9 @@ private fun ControlCenter(modifier: Modifier, status: DeviceStatus, controlNames
         val sizeCell = size.cell + if (wide) 8.dp else 0.dp
         val tall = if (maxHeight == Dp.Infinity) null else maxHeight.value
         // Fills the window: 4, 6 or 8 columns by the width, cells near the size chosen; the page strip at the edge on a wide panel, under the grid on a narrow one.
-        val gridFor = { minColumns: Int -> controlCenterGrid(maxWidth.value, tall, chosen.size, focusModes.isNotEmpty(), sizeCell.value, FolioTouch.MIN.toFloat(), (FolioSpace.LARGE * 2).toFloat(), options.rail, minColumns) }
+        val gridFor = { minColumns: Int -> controlCenterGrid(maxWidth.value, tall, chosen.size, focusModes.isNotEmpty(), sizeCell.value, FolioTouch.MIN.toFloat(), (FolioSpace.LARGE * 2).toFloat(), effectiveRail, minColumns) }
         // In the editor's two panes the panel keeps the columns it has outside the editor, so the layout being edited is the one that is saved, as long as the tiles stay at the touch size.
-        val keptColumns = twoPane?.let { controlCenterGrid(it.containerDp, tall, chosen.size, focusModes.isNotEmpty(), sizeCell.value, FolioTouch.MIN.toFloat(), (FolioSpace.LARGE * 2).toFloat(), options.rail).columns }
+        val keptColumns = twoPane?.let { controlCenterGrid(it.containerDp, tall, chosen.size, focusModes.isNotEmpty(), sizeCell.value, FolioTouch.MIN.toFloat(), (FolioSpace.LARGE * 2).toFloat(), effectiveRail).columns }
         val grid = keptColumns?.let(gridFor)?.takeIf { it.cellDp >= FolioTouch.MIN } ?: gridFor(4)
         val gap = grid.gapDp.dp
         val cols = grid.columns
@@ -1113,36 +1425,35 @@ private fun ControlCenter(modifier: Modifier, status: DeviceStatus, controlNames
         val slotRows = slotUsed + (if (slotSpare) 1 else 0)
         val slotStarts = remember(slots, slotPerPage, slotRows, slotMode) { if (slotMode) ccPageStarts(slots, slotPerPage, slotRows) else listOf(0) }
         fun slotEnd(index: Int) = slotStarts.getOrNull(index + 1) ?: maxOf(slotRows, slotStarts[index] + 1)
-        val pages = remember(plan, extraPages, slotMode, slotStarts.size) { ccPageSpecs(if (slotMode) slotStarts.size else plan.perPage.size, extraPages) }
-        // The pager runs forward but its pages are in reverse (Controls at the last index): the first page is anchored at the bottom, the next ones come down from above,
-        // and a swipe up past the first page has nowhere to go, so it closes the panel. (reverseLayout stopped the drag from following the finger.)
-        // It opens on the first page, or on the page it was last left on (Open on), and always on the first when Settings asked for edit mode.
+        val pages = remember(plan, extraPages, slotMode, slotStarts.size, options.mediaPage, options.connectivityPage, overhaul) { // [FOLIO+]
+            if (overhaul) com.folioplus.fork.controlcenter.ControlCenterPagerPolicy.buildPages(
+                if (slotMode) slotStarts.size else plan.perPage.size, options, neededPages, overhaulEnabled = true,
+            ) else ccPageSpecs(if (slotMode) slotStarts.size else plan.perPage.size, extraPages)
+        }
         val startPosition = remember { if (editRequested) 0 else ccStartPage(options.openOn, CcLastPage.page, pages) }
-        val pager = androidx.compose.foundation.pager.rememberPagerState(initialPage = pages.lastIndex - startPosition) { pages.size }
+        val pager = androidx.compose.foundation.pager.rememberPagerState(initialPage = if (overhaul) startPosition else (pages.lastIndex - startPosition)) { pages.size } // [FOLIO+]
         val firstIndex = pages.lastIndex
-        val current = firstIndex - pager.currentPage // the page shown, in the order of [pages]
-        // A different set of pages (another window, a fold, a font size) starts again on the first. With fewer pages shown the same count can hold other pages, so the pages themselves are the key.
-        // (Not the first time: the pager was built on the page it should open on.)
-        // (In the editor the number of Controls pages follows the layout, so that count is not part of the key: see the effect below.)
+        fun pagerIndexFor(logicalPage: Int) = if (overhaul) logicalPage.coerceIn(0, pages.lastIndex) else (firstIndex - logicalPage).coerceIn(0, pages.lastIndex) // [FOLIO+]
+        fun logicalPageFor(pagerIdx: Int) = if (overhaul) pagerIdx.coerceIn(0, pages.lastIndex) else (firstIndex - pagerIdx).coerceIn(0, pages.lastIndex)
+        val current = logicalPageFor(pager.currentPage)
+        // A different set of pages (another window, a fold, a font size) starts again on the first.
         val pagesSettled = remember { booleanArrayOf(false) }
         LaunchedEffect(if (slotMode) pages.filter { it.page != CcPage.CONTROLS } else if (dedupe || v2) pages else pages.size, slotMode) {
             if (!pagesSettled[0]) { pagesSettled[0] = true; return@LaunchedEffect }
-            if (pager.currentPage != pages.lastIndex) pager.scrollToPage(pages.lastIndex)
+            val resetIdx = pagerIndexFor(0)
+            if (pager.currentPage != resetIdx) pager.scrollToPage(resetIdx)
         }
-        // A move, an Undo or an add can open or close a Controls page in the editor. The pager counts its pages from the other end, so the page in view
-        // is put back (never past the last Controls page), and the editing is not ended by the page number being read on the way.
         val reduceMotionNow = LocalReduceMotion.current
         val pageCountSeen = remember { intArrayOf(pages.size) }
         val logicalSeen = remember { intArrayOf(0) }
-        SideEffect { if (pageCountSeen[0] == pages.size) logicalSeen[0] = firstIndex - pager.currentPage }
+        SideEffect { if (pageCountSeen[0] == pages.size) logicalSeen[0] = logicalPageFor(pager.currentPage) }
         LaunchedEffect(pages.size) {
             if (pageCountSeen[0] == pages.size) return@LaunchedEffect
             pageCountSeen[0] = pages.size
             if (!slotMode) return@LaunchedEffect
             val lastControls = pages.count { it.page == CcPage.CONTROLS } - 1
             val want = if (edit.active) minOf(logicalSeen[0], lastControls) else 0
-            val index = pages.lastIndex - want
-            // The same page kept in view is only the pager's count re-anchoring, which must not be seen; a page that is gone (an Undo, a move out of it) slides back to the one before.
+            val index = pagerIndexFor(want)
             if (pager.currentPage != index) { if (want == logicalSeen[0] || reduceMotionNow) pager.scrollToPage(index) else pager.animateScrollToPage(index, animationSpec = FolioMotion.spring(FolioMotion.Sheet)) }
         }
         // The page in view is remembered for Open on: Last page used.
@@ -1156,29 +1467,38 @@ private fun ControlCenter(modifier: Modifier, status: DeviceStatus, controlNames
             val shown = pages.getOrNull(current) ?: return@LaunchedEffect
             if (shown.page != CcPage.CONTROLS && pageCountSeen[0] == pages.size) edit.stop()
         }
-        // Swipe away: an upward drag that the first page cannot use (there is no page before it) pulls the whole panel up with the finger. Past
-        // CC_SWIPE_AWAY_DP, or with a quick flick up, it closes; otherwise it springs back on Quick. Not while editing, where a drag is for moving things.
         val closeLabel = stringResource(R.string.close)
         val pull = remember { PanelPull() }
         // Closing leaves the pull where it was while the panel fades out. Pulled open again in that time, this same panel is reused, so it starts from rest.
         LaunchedEffect(panelOpen) { if (ccSwipeAwayOnOpenChange(panelOpen, pull.offset) == 0f) pull.reset() }
         val swipeDensity = androidx.compose.ui.platform.LocalDensity.current
-        // The connection below is made once, so it reads these through State: a new density (a fold, a display-size change) or a new onClose is seen at the next gesture.
         val swipeAwayPx by rememberUpdatedState(with(swipeDensity) { CC_SWIPE_AWAY_DP.dp.toPx() })
         val flickPx by rememberUpdatedState(with(swipeDensity) { CC_SWIPE_AWAY_FLICK_DP.dp.toPx() })
         val swipedAway by rememberUpdatedState { closeFor(PanelClose.SWIPE_UP) }
         val tick by rememberUpdatedState(androidx.compose.ui.platform.LocalHapticFeedback.current)
-        val swipeConnection = remember(pager, edit, pull) {
-            CcSwipeAwayConnection(pull, pageScope, onFirstPage = { pager.currentPage == pager.pageCount - 1 }, editing = { edit.active },
-                thresholdPx = { swipeAwayPx }, flickPx = { flickPx }, close = { swipedAway() },
-                tick = { tick.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove) })
+        val swipeConnection: androidx.compose.ui.input.nestedscroll.NestedScrollConnection = remember(pager, edit, pull, overhaul) { // [FOLIO+]
+            if (overhaul) {
+                com.folioplus.fork.controlcenter.CcMultiPageDismissConnection(
+                    pager = pager,
+                    pull = pull,
+                    scope = pageScope,
+                    editing = { edit.active },
+                    thresholdPx = { swipeAwayPx },
+                    flickPx = { flickPx },
+                    onClose = { swipedAway() },
+                    onTick = { tick.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove) },
+                )
+            } else {
+                CcSwipeAwayConnection(pull, pageScope, onFirstPage = { pager.currentPage == pager.pageCount - 1 }, editing = { edit.active },
+                    thresholdPx = { swipeAwayPx }, flickPx = { flickPx }, close = { swipedAway() },
+                    tick = { tick.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove) })
+            }
         }
-        fun goTo(page: Int) { val index = firstIndex - page; pageScope.launch { if (reduceMotion) pager.scrollToPage(index) else pager.animateScrollToPage(index, animationSpec = FolioMotion.spring(FolioMotion.Sheet)) } }
-        // A swipe up in the empty space under the controls reaches the scrim, which asks here first: from Media or Connectivity it goes back a page, and only the first page lets it close the panel.
-        // Read when the swipe lands, not when it was last drawn: a swipe made while the page is still changing counts against the page it is changing to, and one made while editing ends the editing first.
-        DisposableEffect(pageBack, pager, edit, firstIndex) {
+        fun goTo(page: Int) { val index = pagerIndexFor(page); pageScope.launch { if (reduceMotion) pager.scrollToPage(index) else pager.animateScrollToPage(index, animationSpec = FolioMotion.spring(FolioMotion.Sheet)) } } // [FOLIO+]
+        // A swipe up in the empty space under the controls reaches the scrim, which asks here first.
+        DisposableEffect(pageBack, pager, edit, firstIndex, overhaul) {
             pageBack?.back = {
-                when (val action = ccSwipeUp(edit.active, firstIndex - pager.targetPage)) {
+                when (val action = ccSwipeUp(edit.active, logicalPageFor(pager.targetPage))) {
                     CcSwipeUp.StopEditing -> { edit.stop(); true }
                     is CcSwipeUp.GoBack -> { goTo(action.page); true }
                     CcSwipeUp.Close -> false
@@ -1194,9 +1514,21 @@ private fun ControlCenter(modifier: Modifier, status: DeviceStatus, controlNames
         val galleryItems = run {
             val moduleLabel: @Composable (String) -> String = { id -> when (id) {
                 CC_CONNECTIVITY -> stringResource(R.string.cc_page_connectivity); CC_MEDIA -> stringResource(R.string.now_playing)
-                CC_BRIGHTNESS -> stringResource(R.string.brightness); CC_VOLUME -> stringResource(R.string.volume); else -> stringResource(R.string.focus) } }
-            (if (slotMode) ccMissingModules(slots, focusOn) else emptyList()).map { id -> CcGalleryItem(id, moduleLabel(id), when (id) { CC_CONNECTIVITY -> Icons.Rounded.Wifi; CC_MEDIA -> Icons.Rounded.MusicNote
-                CC_BRIGHTNESS -> Icons.Rounded.LightMode; CC_VOLUME -> Icons.AutoMirrored.Rounded.VolumeUp; else -> Icons.Rounded.DarkMode }, true) } +
+                CC_BRIGHTNESS -> stringResource(R.string.brightness); CC_VOLUME -> stringResource(R.string.volume)
+                com.folioplus.fork.controlcenter.ForkCcModules.TELEMETRY -> stringResource(R.string.cc_module_telemetry) // [FOLIO+]
+                com.folioplus.fork.controlcenter.ForkCcModules.VOLUME_SLIDERS -> stringResource(R.string.cc_module_volume_sliders)
+                com.folioplus.fork.controlcenter.ForkCcModules.MEDIA_OUTPUT -> stringResource(R.string.cc_module_media_output)
+                com.folioplus.fork.controlcenter.ForkCcModules.QUICK_APPS -> stringResource(R.string.cc_module_quick_apps)
+                else -> stringResource(R.string.focus) } }
+            val moduleIds = if (slotMode) ccMissingModules(slots, focusOn) + com.folioplus.fork.controlcenter.ForkCcModules.missingExtraModules(slots) else emptyList() // [FOLIO+]
+            moduleIds.map { id -> CcGalleryItem(id, moduleLabel(id), when (id) {
+                CC_CONNECTIVITY -> Icons.Rounded.Wifi; CC_MEDIA -> Icons.Rounded.MusicNote
+                CC_BRIGHTNESS -> Icons.Rounded.LightMode; CC_VOLUME -> Icons.AutoMirrored.Rounded.VolumeUp
+                com.folioplus.fork.controlcenter.ForkCcModules.TELEMETRY -> Icons.Rounded.Speed // [FOLIO+]
+                com.folioplus.fork.controlcenter.ForkCcModules.VOLUME_SLIDERS -> Icons.Rounded.Tune
+                com.folioplus.fork.controlcenter.ForkCcModules.MEDIA_OUTPUT -> Icons.Rounded.Speaker
+                com.folioplus.fork.controlcenter.ForkCcModules.QUICK_APPS -> Icons.Rounded.Apps
+                else -> Icons.Rounded.DarkMode }, true) } +
                 CcControl.entries.filter { it !in chosen && available(it) }.map { c -> CcGalleryItem(c.name, stringResource(c.label), c.icon(), false) }
         }
         val addFromGallery: (CcGalleryItem) -> Unit = { item ->
@@ -1269,15 +1601,43 @@ private fun ControlCenter(modifier: Modifier, status: DeviceStatus, controlNames
         }
 
         val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
-        val connectivity = listOf(
-            ConnectivityItem(Icons.Rounded.AirplanemodeActive, stringResource(R.string.airplane_mode_2), status.airplane, AccentOrange) { open(Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS)) },
-            ConnectivityItem(Icons.Rounded.SignalCellularAlt, stringResource(R.string.cellular_data), !status.airplane && (status.cellularLevel ?: 0) > 0, AccentGreen, status.carrierName) { open(Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)) },
-            ConnectivityItem(Icons.Rounded.Wifi, stringResource(R.string.wi_fi), status.wifiConnected && !status.airplane, AccentBlue, status.wifiName) { open(Intent(Settings.Panel.ACTION_WIFI)) },
-            ConnectivityItem(Icons.Rounded.Bluetooth, stringResource(R.string.bluetooth), controls.bluetoothOn, AccentBlue) {
-                val panel = Intent("android.settings.panel.action.BLUETOOTH")
-                val target = if (panel.resolveActivity(context.packageManager) != null) panel else Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
-                open(target)
+        val bluetoothPanel = Intent("android.settings.panel.action.BLUETOOTH").takeIf { it.resolveActivity(context.packageManager) != null }
+            ?: Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
+        val connectivity = listOf( // [FOLIO+]
+            ConnectivityItem(Icons.Rounded.AirplanemodeActive, stringResource(R.string.airplane_mode_2), effectiveAirplane, AccentOrange,
+                onLongClick = { openAndroidSettings("AIRPLANE") }) {
+                tryRootCommand(com.folioplus.fork.root.RootCommandBuilder.airplaneModeCommand(!effectiveAirplane),
+                    optimistic = { airplaneOverride = !effectiveAirplane },
+                    fallback = { open(Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS)) })
             },
+            ConnectivityItem(Icons.Rounded.SignalCellularAlt, stringResource(R.string.cellular_data), effectiveData, AccentGreen, status.carrierName,
+                onLongClick = { openAndroidSettings("MOBILE_DATA") }) {
+                tryRootCommand(com.folioplus.fork.root.RootCommandBuilder.mobileDataCommand(!effectiveData),
+                    optimistic = { dataOverride = !effectiveData },
+                    fallback = { open(Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)) })
+            },
+            ConnectivityItem(Icons.Rounded.Wifi, stringResource(R.string.wi_fi), effectiveWifi, AccentBlue, status.wifiName,
+                onLongClick = { openAndroidSettings("WIFI") }) {
+                tryRootCommand(com.folioplus.fork.root.RootCommandBuilder.wifiCommand(!effectiveWifi),
+                    optimistic = { wifiOverride = !effectiveWifi },
+                    fallback = { open(Intent(Settings.Panel.ACTION_WIFI)) })
+            },
+            ConnectivityItem(Icons.Rounded.Bluetooth, stringResource(R.string.bluetooth), effectiveBt, AccentBlue,
+                onLongClick = { openAndroidSettings("BLUETOOTH") }) {
+                tryRootCommand(com.folioplus.fork.root.RootCommandBuilder.bluetoothCommand(!effectiveBt),
+                    optimistic = { btOverride = !effectiveBt },
+                    fallback = { open(bluetoothPanel) })
+            },
+        )
+        val expandedConnectivity = connectivity + listOf( // [FOLIO+]
+            ConnectivityItem(Icons.Rounded.WifiTethering, stringResource(R.string.hotspot), effectiveHotspot, AccentGreen,
+                onLongClick = { openAndroidSettings("HOTSPOT") }) { run(CcControl.HOTSPOT) },
+            ConnectivityItem(Icons.Rounded.Dns, stringResource(R.string.cc_private_dns), effectiveDnsPair.first != com.folioplus.fork.root.PrivateDnsState.OFF,
+                AccentBlue, valueOf(CcControl.PRIVATE_DNS).caption, onLongClick = { openAndroidSettings("PRIVATE_DNS") }) { run(CcControl.PRIVATE_DNS) },
+            ConnectivityItem(Icons.Rounded.LocationOn, stringResource(R.string.location), effectiveLocation, AccentBlue,
+                onLongClick = { openAndroidSettings("LOCATION") }) { run(CcControl.LOCATION) },
+            ConnectivityItem(Icons.Rounded.Nfc, stringResource(R.string.cc_nfc), effectiveNfc, AccentBlue,
+                onLongClick = { openAndroidSettings("NFC") }) { run(CcControl.NFC) },
         )
         val playing: () -> Unit = { media?.let { closeFor(PanelClose.CONTROL); IslandListenerService.open(context, it) } }
 
@@ -1320,6 +1680,10 @@ private fun ControlCenter(modifier: Modifier, status: DeviceStatus, controlNames
         val slotLabel: (String) -> String = { id -> when (id) {
             CC_CONNECTIVITY -> context.getString(R.string.cc_page_connectivity); CC_MEDIA -> context.getString(R.string.now_playing)
             CC_BRIGHTNESS -> context.getString(R.string.brightness); CC_VOLUME -> context.getString(R.string.volume); CC_FOCUS -> context.getString(R.string.focus)
+            com.folioplus.fork.controlcenter.ForkCcModules.TELEMETRY -> context.getString(R.string.cc_module_telemetry) // [FOLIO+]
+            com.folioplus.fork.controlcenter.ForkCcModules.VOLUME_SLIDERS -> context.getString(R.string.cc_module_volume_sliders)
+            com.folioplus.fork.controlcenter.ForkCcModules.MEDIA_OUTPUT -> context.getString(R.string.cc_module_media_output)
+            com.folioplus.fork.controlcenter.ForkCcModules.QUICK_APPS -> context.getString(R.string.cc_module_quick_apps)
             else -> CcControl.entries.firstOrNull { it.name == id }?.let { context.getString(it.label) } ?: id } }
         // Carries [id] to the page [by] pages away (1 the next, -1 the one before) and turns to it. False when that page has no room for it.
         val carryTo: (String, Int, Int) -> Boolean = carry@{ id, from, by ->
@@ -1389,7 +1753,7 @@ private fun ControlCenter(modifier: Modifier, status: DeviceStatus, controlNames
                                             Column(Modifier.fillMaxSize().padding(cell * .16f), verticalArrangement = Arrangement.SpaceBetween) {
                                                 connectivity.chunked(2).forEach { pair ->
                                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                                        pair.forEach { RoundToggle(it.icon, it.label, it.on, it.accent, cell * .7f) { if (!edit.active) it.onClick() } }
+                                                        pair.forEach { RoundToggle(it.icon, it.label, it.on, it.accent, cell * .7f, onLongClick = if (edit.active) null else it.onLongClick) { if (!edit.active) it.onClick() } } // [FOLIO+]
                                                     }
                                                 }
                                             }
@@ -1398,14 +1762,27 @@ private fun ControlCenter(modifier: Modifier, status: DeviceStatus, controlNames
                                     CC_BRIGHTNESS -> brightnessSlider(span(slot.h))
                                     CC_VOLUME -> volumeSlider(span(slot.h))
                                     CC_FOCUS -> focusModuleAt(span(slot.w), span(slot.h))
+                                    com.folioplus.fork.controlcenter.ForkCcModules.TELEMETRY -> // [FOLIO+]
+                                        com.folioplus.fork.controlcenter.HardwareTelemetryModule(Modifier.fillMaxSize(), edit.active)
+                                    com.folioplus.fork.controlcenter.ForkCcModules.VOLUME_SLIDERS ->
+                                        com.folioplus.fork.controlcenter.SeparateVolumeSlidersModule(Modifier.fillMaxSize(), options.sliderTicks, edit.active, { controls.streamFraction(it) }) { s, v ->
+                                            if (s == AudioManager.STREAM_MUSIC) controls.changeVolume(v) else controls.setStreamVolume(s, v)
+                                        }
+                                    com.folioplus.fork.controlcenter.ForkCcModules.MEDIA_OUTPUT ->
+                                        com.folioplus.fork.controlcenter.MediaOutputSwitcherModule(Modifier.fillMaxSize(), edit.active) { closeFor(PanelClose.CONTROL) }
+                                    com.folioplus.fork.controlcenter.ForkCcModules.QUICK_APPS ->
+                                        com.folioplus.fork.controlcenter.QuickAppShortcutsModule(Modifier.fillMaxSize(), edit.active) { pkg ->
+                                            closeFor(PanelClose.CONTROL)
+                                            context.packageManager.getLaunchIntentForPackage(pkg)?.let { open(it) }
+                                        }
                                     else -> CcControl.entries.firstOrNull { it.name == slot.id }?.let { c ->
                                         val v = valueOf(c)
-                                        if (slot.w == 1) SquareToggle(v.icon ?: c.icon(), stringResource(c.label), isOn(c), accent(c), cell, v.caption) { if (!edit.active) run(c) }
-                                        else Module(Modifier.fillMaxSize().clickable(enabled = !edit.active) { run(c) }) {
+                                        val lp = longPressKey(c)?.let { k -> { openAndroidSettings(k) } } // [FOLIO+]
+                                        if (slot.w == 1) SquareToggle(v.icon ?: c.icon(), stringResource(c.label), isOn(c), accent(c), cell, v.caption, onLongClick = if (edit.active) null else lp) { if (!edit.active) run(c) }
+                                        else Module(Modifier.fillMaxSize().combinedClickable(enabled = !edit.active, onClick = { run(c) },
+                                            onLongClick = lp?.let { action -> { haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress); action() } })) {
                                             Row(Modifier.fillMaxSize().padding(horizontal = cell * .09f), verticalAlignment = Alignment.CenterVertically) {
-                                                // A little smaller than a one-cell toggle, so a two-cell tile has the room for its name (Rotation, Camera) and, for a
-                                                // control that holds a value, for the name on up to two lines over the value.
-                                                RoundToggle(v.icon ?: c.icon(), stringResource(c.label), isOn(c), accent(c), cell * .58f) { if (!edit.active) run(c) }
+                                                RoundToggle(v.icon ?: c.icon(), stringResource(c.label), isOn(c), accent(c), cell * .58f, onLongClick = if (edit.active) null else lp) { if (!edit.active) run(c) }
                                                 Spacer(Modifier.width(4.dp))
                                                 Column(Modifier.weight(1f)) {
                                                     val hasValue = !v.caption.isNullOrEmpty()
@@ -1432,7 +1809,7 @@ private fun ControlCenter(modifier: Modifier, status: DeviceStatus, controlNames
                                     Column(Modifier.fillMaxSize().padding(cell * .16f), verticalArrangement = Arrangement.SpaceBetween) {
                                         connectivity.chunked(2).forEach { pair ->
                                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                                pair.forEach { RoundToggle(it.icon, it.label, it.on, it.accent, cell * .7f, it.onClick) }
+                                                pair.forEach { RoundToggle(it.icon, it.label, it.on, it.accent, cell * .7f, it.onLongClick, it.onClick) } // [FOLIO+]
                                             }
                                         }
                                     }
@@ -1446,7 +1823,7 @@ private fun ControlCenter(modifier: Modifier, status: DeviceStatus, controlNames
                         if (focusBesideCount > 0) Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
                             focusModuleAt(span(2), cell)
                             allPageControls.take(focusBesideCount).forEach { c -> EditableControl(c, isOn(c), accent(c), cell, edit, onRemove = { changeControls(controlNames - c.name) }, reorder = reorder, onMove = moveControl, onNudge = { by -> changeControls(ccMoveControlBy(controlNames, c.name, by)) }, value = valueOf(c),
-                                settleIndex = if (first) allPageControls.indexOf(c) else -1, panelOpen = panelOpen) { run(c) } }
+                                settleIndex = if (first) allPageControls.indexOf(c) else -1, panelOpen = panelOpen, onLongPress = longPressKey(c)?.let { k -> { openAndroidSettings(k) } }) { run(c) } } // [FOLIO+]
                         } else if (first && focusOn && plan.focusOnFirst) focusModuleAt(span(2), cell)
                         // Row 3–4 with four columns: the first four small controls (2×2) and brightness + volume sliders
                         // (With the Media page off and no room on the first page, the same block leads the next Controls page; with no control to put beside them the sliders stand in the middle.)
@@ -1458,7 +1835,7 @@ private fun ControlCenter(modifier: Modifier, status: DeviceStatus, controlNames
                                     beside.chunked(2).forEach { pair ->
                                         Row(Modifier.zIndex(if (reorder?.moving in pair.map { it.name }) 1f else 0f), horizontalArrangement = Arrangement.spacedBy(gap)) {
                                             pair.forEach { c -> EditableControl(c, isOn(c), accent(c), cell, edit, onRemove = { changeControls(controlNames - c.name) }, reorder = reorder, onMove = moveControl, onNudge = { by -> changeControls(ccMoveControlBy(controlNames, c.name, by)) }, value = valueOf(c),
-                                                settleIndex = if (first) beside.indexOf(c) else -1, panelOpen = panelOpen) { run(c) } }
+                                                settleIndex = if (first) beside.indexOf(c) else -1, panelOpen = panelOpen, onLongPress = longPressKey(c)?.let { k -> { openAndroidSettings(k) } }) { run(c) } } // [FOLIO+]
                                         }
                                     }
                                 }
@@ -1470,7 +1847,7 @@ private fun ControlCenter(modifier: Modifier, status: DeviceStatus, controlNames
                             // The row holding the control being dragged is drawn above the rows after it.
                             Row(Modifier.zIndex(if (reorder?.moving in row.map { it.name }) 1f else 0f), horizontalArrangement = Arrangement.spacedBy(gap)) {
                                 row.forEach { c -> EditableControl(c, isOn(c), accent(c), cell, edit, onRemove = { changeControls(controlNames - c.name) }, reorder = reorder, onMove = moveControl, onNudge = { by -> changeControls(ccMoveControlBy(controlNames, c.name, by)) }, value = valueOf(c),
-                                    settleIndex = if (first) pageControls.indexOf(c) else -1, panelOpen = panelOpen) { run(c) } }
+                                    settleIndex = if (first) pageControls.indexOf(c) else -1, panelOpen = panelOpen, onLongPress = longPressKey(c)?.let { k -> { openAndroidSettings(k) } }) { run(c) } } // [FOLIO+]
                             }
                         }
                         }
@@ -1484,20 +1861,32 @@ private fun ControlCenter(modifier: Modifier, status: DeviceStatus, controlNames
                             }
                         }
                     }
-                    // Media and sound: Now Playing large, with brightness and volume tall beside it.
+                    // Media and sound: Now Playing large + iOS 27 Separate Volume Sliders & Media Output Switcher (#Task 2.5).
                     CcPage.MEDIA -> {
-                        // The sliders stand here only if the first page has none (otherwise this page would repeat them); the larger Now Playing takes their width.
                         val slidersHere = ccMediaPageHasSliders(plan, dedupe)
                         Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-                            MediaModule(media, Modifier.size(span(if (slidersHere) cols - 2 else cols), span(3)), cell, onOpen = playing, slimWhenIdle = dedupe, slot = span(3))
-                            if (slidersHere) sliders(span(3))
+                            MediaModule(media, Modifier.size(span(if (slidersHere) cols - 2 else cols), span(if (overhaul) 2 else 3)), cell, onOpen = playing, slimWhenIdle = dedupe, slot = span(if (overhaul) 2 else 3))
+                            if (slidersHere) sliders(span(if (overhaul) 2 else 3))
                         }
-                        // The sliders stand on the first page, so the volume has its own bar here, like the Music page of an iPhone.
-                        if (!slidersHere) MediaVolumeBar(controls.volume, span(cols), cell, options.sliderTicks, !edit.active) { controls.changeVolume(it) }
+                        if (overhaul) { // [FOLIO+]
+                            com.folioplus.fork.controlcenter.SeparateVolumeSlidersModule(
+                                modifier = Modifier.width(span(cols)).height(span(2).coerceAtMost(148.dp)),
+                                ticks = options.sliderTicks,
+                                editing = edit.active,
+                                readFraction = { controls.streamFraction(it) },
+                                writeFraction = { s, v -> if (s == AudioManager.STREAM_MUSIC) controls.changeVolume(v) else controls.setStreamVolume(s, v) },
+                            )
+                            com.folioplus.fork.controlcenter.MediaOutputSwitcherModule(
+                                modifier = Modifier.width(span(cols)).height(cell),
+                                editing = edit.active,
+                            ) { closeFor(PanelClose.CONTROL) }
+                        } else if (!slidersHere) {
+                            MediaVolumeBar(controls.volume, span(cols), cell, options.sliderTicks, !edit.active) { controls.changeVolume(it) }
+                        }
                         if (focusOn && !plan.focusOnFirst) focusModule()
                     }
-                    // Connectivity: each connection as a full row, with its state.
-                    CcPage.CONNECTIVITY -> Module(Modifier.width(span(cols))) { ConnectivityList(connectivity, Modifier.fillMaxWidth().padding(vertical = FolioSpace.SMALL.dp)) }
+                    // Connectivity: expanded Root-powered list with Tap=Toggle, Hold=Settings (#Task 2.4B).
+                    CcPage.CONNECTIVITY -> Module(Modifier.width(span(cols))) { ConnectivityList(if (overhaul) expandedConnectivity else connectivity, Modifier.fillMaxWidth().padding(vertical = FolioSpace.SMALL.dp)) } // [FOLIO+]
                 }
             }
             }
@@ -1596,8 +1985,20 @@ private fun ControlCenter(modifier: Modifier, status: DeviceStatus, controlNames
                 // The grid takes the taps that land between its controls, so only the margins around it close the panel.
                 Column(Modifier.width(maxOf(gridWidth, if (grid.stripInHeader) ccHeaderMinWidth(pages.size).dp else 0.dp)).pointerInput(Unit) { detectTapGestures() }, verticalArrangement = Arrangement.spacedBy(gap)) {
                     if (reserveSwitchRow) Spacer(Modifier.height(PANEL_SWITCH_ROW_DP.dp))
-                    // iOS 18 header: edit on the left, power on the right.
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    // iOS 18/27 header: edit on the left, power on the right; dragging the header dismisses Control Center (#Task 2.3).
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (overhaul) Modifier.ccHeaderDragDismiss(
+                                    edit.active,
+                                    swipeAwayPx,
+                                    flickPx,
+                                    { tick.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove) },
+                                ) { swipedAway() } else Modifier
+                            ), // [FOLIO+]
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         if (edit.active) {
                             PanelPill(stringResource(R.string.done)) { edit.stop() }
                             if (galleryItems.isNotEmpty() && twoPane == null) { Spacer(Modifier.width(gap)); GlassIconButton(Icons.Rounded.Add, stringResource(R.string.add_a_control)) { galleryOpen = true } }
@@ -1610,15 +2011,12 @@ private fun ControlCenter(modifier: Modifier, status: DeviceStatus, controlNames
                         if (grid.stripInHeader) { strip(); Spacer(Modifier.weight(1f)) }
                         // A button for the way out, for anyone who does not know the swipe (a short, narrow window has no room for it: the swipe and a tap outside close there).
                         else GlassIconButton(Icons.Rounded.KeyboardArrowUp, closeLabel) { closeFor(PanelClose.CLOSE_BUTTON) }
-                        GlassIconButton(Icons.Rounded.PowerSettingsNew, stringResource(R.string.power_menu)) {
-                            closeFor(PanelClose.CONTROL); if (!SystemShadeAccessibilityService.global(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_POWER_DIALOG)) onSystem()
+                        GlassIconButton(Icons.Rounded.PowerSettingsNew, stringResource(R.string.power_menu)) { // [FOLIO+]
+                            if (rootEnabled) powerSheetOpen = true
+                            else { closeFor(PanelClose.CONTROL); if (!SystemShadeAccessibilityService.global(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_POWER_DIALOG)) onSystem() }
                         }
                     }
-                    // Pages are stacked and the next one comes down with a swipe down (reverseLayout: the first page is anchored, so a swipe up past it closes the panel), as the pages beside the grid read on the Duo. The settle is Folio's Sheet spring
-                    // (a snap with Reduce Motion), and each page fades and shrinks a little as it leaves, read while drawing from where the finger has taken it.
                     androidx.compose.foundation.pager.VerticalPager(pager, Modifier.fillMaxWidth().height(pageHeight)
-                        // The pages travel with the finger and leave through the bottom of the screen, as Apple's do, instead of being cut off at the
-                        // controls' own edge: the pager is laid out as tall as the room under the header, while the panel still reports the controls' height.
                         .layout { measurable, constraints ->
                             val shown = constraints.maxHeight
                             val tall = maxOf(shown, pagesAvailable?.roundToPx() ?: shown)
@@ -1626,21 +2024,16 @@ private fun ControlCenter(modifier: Modifier, status: DeviceStatus, controlNames
                             layout(placeable.width, shown) { placeable.place(0, 0) }
                         }.nestedScroll(swipeConnection), pageSpacing = gap, horizontalAlignment = Alignment.Start, userScrollEnabled = true,
                         flingBehavior = androidx.compose.foundation.pager.PagerDefaults.flingBehavior(pager,
-                            // A page is the whole panel tall, so the usual halfway rule asked for a drag across half the screen: a fifth of it is enough to turn the page, and a short swipe springs back.
                             snapPositionalThreshold = CC_PAGE_TURN,
                             snapAnimationSpec = if (reduceMotion) androidx.compose.animation.core.snap() else FolioMotion.spring(FolioMotion.Sheet))) { index ->
-                        // The pager is laid out taller than the controls (see above), so a tap under them lands on it, and the grid's own
-                        // handler swallows taps: a tap below the controls closes the panel here, as it did before the pages ran to the screen's edge.
                         val shownPx = with(LocalDensity.current) { pageHeight.toPx() }
+                        val logical = logicalPageFor(index)
                         Box(Modifier.fillMaxSize().graphicsLayer {
-                            // A page at rest is exactly 1 (a hair of float residue after a layout change made it .9999 and drew the page through an
-                            // offscreen layer, which cut off everything drawn past its edge: the resize handles of the last column in edit mode).
                             val away = kotlin.math.abs((pager.currentPage - index) + pager.currentPageOffsetFraction).coerceIn(0f, 1f).let { if (it < .005f) 0f else it }
-                            // The page slides with the finger (the pager does that) and thins out as it leaves, so the one coming in reads as the one in front.
                             alpha = ccPageAlpha(away)
                             if (!reduceMotion) { val scale = 1f - CC_PAGE_SHRINK * away; scaleX = scale; scaleY = scale }
                         }.pointerInput(shownPx) { detectTapGestures { at -> if (at.y > shownPx) closeFor(PanelClose.TAP_BELOW) } },
-                            contentAlignment = Alignment.TopStart) { pageContent(pages[firstIndex - index]) }
+                            contentAlignment = Alignment.TopStart) { pageContent(pages[logical]) }
                     }
                     if (!grid.stripAtEdge && !grid.stripInHeader && pages.size > 1) strip()
                 }
@@ -1748,9 +2141,12 @@ private fun ConnectivityState(item: ConnectivityItem) {
 /** A big glass tile: the round toggle at the top left, the name and state at the bottom left. */
 @Composable
 private fun ConnectivityTile(item: ConnectivityItem, modifier: Modifier) {
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     Column(modifier.fillMaxHeight().heightIn(min = 92.dp).clip(RoundedCornerShape(FolioRadius.GROUP.dp)).background(Color.White.copy(alpha = .10f))
-        .clickable(onClick = item.onClick).padding(FolioSpace.COMPACT.dp), verticalArrangement = Arrangement.SpaceBetween) {
-        RoundToggle(item.icon, item.label, item.on, item.accent, 36.dp, item.onClick)
+        .combinedClickable(onClick = item.onClick, onLongClick = { // [FOLIO+]
+            item.onLongClick?.let { haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress); it() }
+        }).padding(FolioSpace.COMPACT.dp), verticalArrangement = Arrangement.SpaceBetween) {
+        RoundToggle(item.icon, item.label, item.on, item.accent, 36.dp, onLongClick = item.onLongClick, onClick = item.onClick) // [FOLIO+]
         // "Airplane Mode" and "Cellular Data" take two lines in a narrow tile, as they do on the Duo; "Bluetooth" is one word and fits.
         Column(Modifier.padding(top = FolioSpace.SNUG.dp)) {
             Text(item.label, color = Color.White, fontSize = FolioType.FOOTNOTE.sp, fontWeight = FontWeight.SemiBold, lineHeight = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -1762,9 +2158,12 @@ private fun ConnectivityTile(item: ConnectivityItem, modifier: Modifier) {
 /** A slim glass pill: the round toggle, then the name and state beside it. */
 @Composable
 private fun ConnectivityPill(item: ConnectivityItem, modifier: Modifier) {
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     Row(modifier.heightIn(min = 56.dp).clip(RoundedCornerShape(FolioRadius.RAIL.dp)).background(Color.White.copy(alpha = .10f))
-        .clickable(onClick = item.onClick).padding(FolioSpace.SNUG.dp), verticalAlignment = Alignment.CenterVertically) {
-        RoundToggle(item.icon, item.label, item.on, item.accent, 44.dp, item.onClick)
+        .combinedClickable(onClick = item.onClick, onLongClick = { // [FOLIO+]
+            item.onLongClick?.let { haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress); it() }
+        }).padding(FolioSpace.SNUG.dp), verticalAlignment = Alignment.CenterVertically) {
+        RoundToggle(item.icon, item.label, item.on, item.accent, 44.dp, onLongClick = item.onLongClick, onClick = item.onClick) // [FOLIO+]
         Spacer(Modifier.width(FolioSpace.COMPACT.dp))
         Column(Modifier.weight(1f)) {
             Text(item.label, color = Color.White, fontSize = FolioType.SUBHEAD.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -1823,17 +2222,17 @@ private fun Modifier.ccSettleIn(index: Int, open: Boolean, edit: Boolean): Modif
 @Composable
 private fun EditableControl(control: CcControl, on: Boolean, accent: Color, cell: Dp, edit: HomeEditMode, onRemove: () -> Unit,
     reorder: CcReorderState? = null, onMove: (moving: String, target: String) -> Unit = { _, _ -> }, onNudge: (by: Int) -> Unit = {},
-    settleIndex: Int = -1, panelOpen: Boolean = true, value: CcValue = CcValue.NONE, onRun: () -> Unit) {
+    settleIndex: Int = -1, panelOpen: Boolean = true, value: CcValue = CcValue.NONE, onLongPress: (() -> Unit)? = null, onRun: () -> Unit) { // [FOLIO+]
     Box(Modifier.ccSettleIn(settleIndex, panelOpen, edit.active).jiggle(control.name, .6f).then(
         if (reorder != null) Modifier.ccReorderable(control.name, reorder, edit.active, stringResource(R.string.move_control_earlier, stringResource(control.label)),
             stringResource(R.string.move_control_later, stringResource(control.label)), onMove) { onNudge(it) } else Modifier)) {
-        SquareToggle(value.icon ?: control.icon(), stringResource(control.label), on, accent, cell, value.caption) { if (!edit.active) onRun() }
+        SquareToggle(value.icon ?: control.icon(), stringResource(control.label), on, accent, cell, value.caption, onLongClick = if (edit.active) null else onLongPress) { if (!edit.active) onRun() } // [FOLIO+]
         if (edit.active) JiggleRemoveButton(stringResource(R.string.remove_control, stringResource(control.label)), insetX = (-7).dp, onRemove = onRemove)
     }
 }
 
 /** [detail] is the network or carrier name shown instead of "On" while the connection is on (null when Android does not give one). */
-private data class ConnectivityItem(val icon: ImageVector, val label: String, val on: Boolean, val accent: Color, val detail: String? = null, val onClick: () -> Unit)
+private data class ConnectivityItem(val icon: ImageVector, val label: String, val on: Boolean, val accent: Color, val detail: String? = null, val onLongClick: (() -> Unit)? = null, val onClick: () -> Unit) // [FOLIO+]
 
 /** Elapsed and total position for a playing track, ticking once a second while playing. */
 @Composable
@@ -2033,13 +2432,14 @@ internal const val CC_SWIPE_AWAY_FLICK_DP = 530f
 private const val CC_PAGE_SHRINK = .05f
 
 @Composable
-internal fun RoundToggle(icon: ImageVector, label: String, on: Boolean, accent: Color, size: Dp, onClick: () -> Unit) {
+internal fun RoundToggle(icon: ImageVector, label: String, on: Boolean, accent: Color, size: Dp, onLongClick: (() -> Unit)? = null, onClick: () -> Unit) { // [FOLIO+]
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     val stateText = stringResource(if (on) R.string.state_on else R.string.state_off)
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
     Box(Modifier.size(size).ccPress(pressed).clip(CircleShape).background(if (on) accent else LocalCcLook.current.toggleOff)
-        .clickable(interactionSource = source, indication = androidx.compose.foundation.LocalIndication.current) { haptic.toggle(!on); onClick() }
+        .combinedClickable(interactionSource = source, indication = androidx.compose.foundation.LocalIndication.current,
+            onLongClick = onLongClick?.let { lp -> { haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress); lp() } }) { haptic.toggle(!on); onClick() } // [FOLIO+]
         .semantics { contentDescription = label; stateDescription = stateText; role = androidx.compose.ui.semantics.Role.Switch },
         contentAlignment = Alignment.Center) {
         Icon(icon, null, tint = Color.White, modifier = Modifier.size(size * .46f))
@@ -2047,14 +2447,15 @@ internal fun RoundToggle(icon: ImageVector, label: String, on: Boolean, accent: 
 }
 
 @Composable
-private fun SquareToggle(icon: ImageVector, label: String, on: Boolean, accent: Color, size: Dp, caption: String? = null, onClick: () -> Unit) {
+private fun SquareToggle(icon: ImageVector, label: String, on: Boolean, accent: Color, size: Dp, caption: String? = null, onLongClick: (() -> Unit)? = null, onClick: () -> Unit) { // [FOLIO+]
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     // A tile that holds a value says it too, so TalkBack reads "Sound mode, Vibrate" and not just on or off.
     val state = caption?.takeIf { it.isNotEmpty() } ?: stringResource(if (on) R.string.state_on else R.string.state_off)
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
     Box(Modifier.size(size).ccPress(pressed).clip(RoundedCornerShape(size * .3f)).background(if (on) accent else LocalCcLook.current.tile)
-        .clickable(interactionSource = source, indication = androidx.compose.foundation.LocalIndication.current, role = androidx.compose.ui.semantics.Role.Button) { haptic.toggle(!on); onClick() }
+        .combinedClickable(interactionSource = source, indication = androidx.compose.foundation.LocalIndication.current, role = androidx.compose.ui.semantics.Role.Button,
+            onLongClick = onLongClick?.let { lp -> { haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress); lp() } }) { haptic.toggle(!on); onClick() } // [FOLIO+]
         .semantics { contentDescription = label; stateDescription = state }, contentAlignment = Alignment.Center) {
         val ink = if (on && accent == Color.White) Color.Black else Color.White
         if (caption.isNullOrEmpty()) Icon(icon, null, tint = ink, modifier = Modifier.size(size * .4f))
@@ -2466,13 +2867,20 @@ internal fun MusicWidgetCard(onEdit: () -> Unit) {
     val notPlayingLabel = stringResource(R.string.not_playing)
     val playingLabel = stringResource(R.string.playing)
     val pausedLabel = stringResource(R.string.paused)
-    BoxWithConstraints(Modifier.fillMaxSize().clip(RoundedCornerShape(FolioRadius.PANEL.dp))
-        // Tappable either way: empty, it opens widget options the same as every other built-in widget does when
-        // there's nothing to show. It used to do nothing at all when nothing was playing.
-        .background(FolioGlass.module).clickable(onClick = onEdit)
-        .semantics(mergeDescendants = true) {
-            contentDescription = media?.let { "${it.title}${it.subtitle?.let { s -> ", $s" } ?: ""}, ${if (it.playing) playingLabel else pausedLabel}" } ?: notPlayingLabel
-        }) {
+    val musicGlassEnabled = com.folioplus.fork.core.ForkFeatureFlags.SIDEBAR_CONTINUOUS_SCROLL_AND_CAPSULE
+    com.folioplus.fork.glass.LiquidGlassSurface(
+        role = com.folioplus.fork.glass.GlassSurfaceRole.HOME_WALLPAPER_GLASS,
+        cornerRadius = FolioRadius.PANEL.dp,
+        enabled = musicGlassEnabled,
+        modifier = Modifier.fillMaxSize()
+            .then(if (musicGlassEnabled) Modifier else Modifier.background(FolioGlass.module, RoundedCornerShape(FolioRadius.PANEL.dp))) // [FOLIO+]
+            .clip(RoundedCornerShape(FolioRadius.PANEL.dp))
+            .clickable(onClick = onEdit)
+            .semantics(mergeDescendants = true) {
+                contentDescription = media?.let { "${it.title}${it.subtitle?.let { s -> ", $s" } ?: ""}, ${if (it.playing) playingLabel else pausedLabel}" } ?: notPlayingLabel
+            },
+    ) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
         // Strip below ~110dp; Poster once there's room for big centered art and a wave; Card in between, the same
         // shape as the Control Center's own now-playing tile. Nothing playing uses the same three shapes, not one small
         // icon floating in whatever space a resized widget happens to have.
@@ -2486,6 +2894,7 @@ internal fun MusicWidgetCard(onEdit: () -> Unit) {
             MusicShape.POSTER -> MusicPoster(media, accent)
             MusicShape.CARD -> MusicCard(media, accent)
         }
+    }
     }
 }
 

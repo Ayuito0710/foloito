@@ -4,6 +4,14 @@ package com.mccal.folio
 
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.res.stringResource
+import com.folioplus.fork.glass.GlassSurfaceRole // [FOLIO+]
+import com.folioplus.fork.glass.LiquidGlassSurface // [FOLIO+]
+import com.folioplus.fork.glass.captureHomeBackdrop // [FOLIO+]
+import com.folioplus.fork.slab.slabSideBarGestureExclusion // [FOLIO+]
+import com.styropyr0.prismal.sources.prismalGlassLayer // [FOLIO+]
+import com.styropyr0.prismal.sources.rememberPrismalGlassLayer // [FOLIO+]
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.layout.positionInRoot
 import android.appwidget.AppWidgetProviderInfo
 import android.os.UserManager
 import androidx.activity.compose.BackHandler
@@ -151,11 +159,22 @@ fun LauncherScreen(
     onShadeSetup: () -> Unit = {},
     onShowWelcome: () -> Unit = {},
     onShowWhatsNew: () -> Unit = {},
+    depthProgress: () -> Float = { 0f },
+    skipBackdropRecord: () -> Boolean = { false },
+    onSystemWallpaperLuminanceGrid: (com.folioplus.fork.glass.WallpaperLuminanceGrid?) -> Unit = {},
 ) {
     if (simpleHomeShown(state, model, homeRequests, onLaunch)) return // Simple Mode draws its own Home (SimpleHome.kt)
     val cancelLabel = stringResource(R.string.cancel)
     val swappedApps = LocalSwappedApps.current
     var sheet by rememberSaveable { mutableStateOf("") }
+    var showCategoryManager by rememberSaveable { mutableStateOf(false) }
+    var editStackSlot by remember { mutableStateOf<Int?>(null) }
+    var moveAppCategoryTarget by remember { mutableStateOf<AppEntry?>(null) }
+    val homeCanvasBounds = remember { mutableStateMapOf<Int, androidx.compose.ui.geometry.Rect>() }
+    var latestCellWidthDp by remember { mutableFloatStateOf(72f) }
+    var latestRowHeightDp by remember { mutableFloatStateOf(80f) }
+    var latestWidgetHeightDp by remember { mutableFloatStateOf(140f) }
+    val finishDensity = LocalDensity.current
     // Customize (icon looks over Home), opened from the Edit menu.
     var customizeHome by rememberSaveable { mutableStateOf(false) }
     var dockSlot by rememberSaveable { mutableIntStateOf(0) }
@@ -179,6 +198,9 @@ fun LauncherScreen(
     val newFolderTitle = stringResource(R.string.new_folder_name) // in the phone's language, not always English
     val clockCustomize = rememberGateOpen(FeatureGate.CLOCK_CUSTOMIZE)
     val overlays = rememberHomeOverlays()
+    var folderActionId by rememberSaveable { mutableStateOf<String?>(null) }
+    var quickSwitcherOpen by remember { mutableStateOf(false) }
+    var activeDockWidthDp by remember { mutableStateOf(80.dp) }
     var customizationPage by rememberSaveable { mutableStateOf(CustomizationPage.OVERVIEW) }
     LaunchedEffect(sheet) {
         if (sheet != "widgets") { picker.stackSlot = null; picker.toToday = false }
@@ -549,10 +571,10 @@ fun LauncherScreen(
         pager.currentPage == visibleHomePages && !resize.active && !drag.active && overlays.menu == null && !homeEdit.active
     PredictiveBack(enabled = libraryBackActive, onProgress = { libraryBack = it }, onCancel = { libraryBack = 0f },
         onBack = { focus.clearFocus(); scope.launch { pager.animateScrollToPage(0); libraryBack = 0f } })
-    BackHandler(enabled = sheet.isEmpty() && !launcherActivity.spotlightVisible.value && launcherActivity.topPanel.value == null && !libraryBackActive) { if (resize.active) resize.stop() else if (drag.active) {
+    BackHandler(enabled = sheet.isEmpty() && !launcherActivity.spotlightVisible.value && launcherActivity.topPanel.value == null && !libraryBackActive && overlays.menu == null) { if (resize.active) resize.stop() else if (drag.active) {
         val destination = if (drag.source?.target is DropTarget.Library) homePages else drag.originPage.coerceAtMost(homePages - 1)
         drag.clear(); scope.launch { pager.scrollToPage(destination) }
-    } else if (overlays.menu != null) overlays.menu = null else if (homeEdit.active) homeEdit.stop()
+    } else if (homeEdit.active) homeEdit.stop()
         // Previewing (Folio isn't the Home app yet): Back on the first page leaves, like any other app.
         else if (!isDefaultHome && pager.currentPage == 0) launcherActivity.moveTaskToBack(true)
         else { focus.clearFocus(); scope.launch { pager.animateScrollToPage(0) } } }
@@ -594,11 +616,19 @@ fun LauncherScreen(
         if (drag.source?.folderId != null) state.dock.none { it == null }
         else drag.source?.appId?.let { !canPlaceInDock(state.layout, it, model.dockCapacity) } == true
     val insertionTarget = target.takeIf { drag.moved && !blockedDock }
+    val holdController = remember { HomeHoldGestureController() }
+    var menuFastDissolve by remember { mutableStateOf(false) }
+    LaunchedEffect(overlays.menu) {
+        if (overlays.menu == null) {
+            menuFastDissolve = false
+            holdController.settleMenuClosed()
+        }
+    }
     LaunchedEffect(drag.active, drag.moved) {
         val source = drag.source
         val id = source?.appId
         if (focusLock != null && drag.active && drag.moved) { drag.clear(); overlays.menu = null; lockNotice++; return@LaunchedEffect }
-        if (drag.active && drag.moved && id != null && overlays.menu == id) { overlays.menu = null; homeEdit.start() }
+        if (drag.active && drag.moved && id != null && overlays.menu == id && !menuFastDissolve) { menuFastDissolve = true; homeEdit.start() }
         // Dragging out of the App Library heads to Home only once the app actually moves (holding just shows the menu).
         // (An app carried out of an open folder has a Library target too, but it is already on Home: it must not move the page.)
         if (drag.active && drag.moved && source?.target is DropTarget.Library && source.folderId == null) {
@@ -745,6 +775,70 @@ fun LauncherScreen(
             source.folderId != null && destination != null && source.appId != null ->
                 model.removeAppFromFolder(source.folderId, source.appId, destination)
             destination == DropTarget.Remove -> model.removePlacement(source.target)
+            destination is DropTarget.Home && state.homePlacementMode == HomePlacementMode.SUBGRID &&
+                folderDropTarget(source.appId, destination.index) == null &&
+                mergesAt(source.appId, destination.index) == null -> {
+                val targetPage = homeCellPage(destination.index)
+                val pageCanvas = homeCanvasBounds[targetPage]
+                val itemKey = if (source.target is DropTarget.Widget) "w_${source.target.index}" else source.appId
+                val widgetPlacement = if (source.target is DropTarget.Widget) model.placement(source.target.index) else null
+                val spanX = widgetPlacement?.spanX ?: if (source.appId?.let { model.folder(it)?.large } == true) 2 else 1
+                val spanY = widgetPlacement?.spanY ?: if (source.appId?.let { model.folder(it)?.large } == true) 2 else 1
+                if (pageCanvas != null && !pageCanvas.isEmpty && itemKey != null) {
+                    val cellWpx = with(finishDensity) { latestCellWidthDp.dp.toPx() }.coerceAtLeast(1f)
+                    val rowHpx = with(finishDensity) { latestRowHeightDp.dp.toPx() }.coerceAtLeast(1f)
+                    val widgetBandPx = with(finishDensity) { (latestWidgetHeightDp + 18f).dp.toPx() }.coerceAtLeast(1f)
+                    val grabOffset = drag.origin - source.bounds.topLeft
+                    val dropLeft = (drag.pointer.x - grabOffset.x) - pageCanvas.left
+                    val dropTop = (drag.pointer.y - grabOffset.y) - pageCanvas.top
+                    val rawCol = dropLeft / cellWpx
+                    val rawRow = if (dropTop < widgetBandPx) (dropTop / (widgetBandPx / 2f)) else (2f + (dropTop - widgetBandPx) / rowHpx)
+                    val (snappedCol, snappedRow) = HomePlacementMath.snapToSubgrid(rawCol, rawRow, spanX, spanY, GRID_COLUMNS, visibleHomeRows(homeAppRows))
+                    val (baseCell, offset) = HomePlacementMath.splitSubgrid(snappedCol, snappedRow)
+                    val snappedTarget = DropTarget.Home(homeCellIndex(targetPage, baseCell.second * GRID_COLUMNS + baseCell.first))
+                    val didMove = if (source.target is DropTarget.Widget) model.moveWidgetTo(source.target.index, snappedTarget.index)
+                        else source.appId?.let { model.applyDrop(it, snappedTarget) } ?: false
+                    model.setSubgridOffset(itemKey, offset)
+                    didMove || !offset.isZero
+                } else {
+                    if (source.target is DropTarget.Widget) model.moveWidgetTo(source.target.index, destination.index)
+                    else source.appId?.let { model.applyDrop(it, destination) } ?: false
+                }
+            }
+            destination is DropTarget.Home && state.homePlacementMode == HomePlacementMode.FREEFORM &&
+                folderDropTarget(source.appId, destination.index) == null &&
+                mergesAt(source.appId, destination.index) == null -> {
+                val targetPage = homeCellPage(destination.index)
+                val pageCanvas = homeCanvasBounds[targetPage]
+                val itemKey = if (source.target is DropTarget.Widget) "w_${source.target.index}" else source.appId
+                val currentPage = if (source.target is DropTarget.Widget) model.placement(source.target.index)?.page
+                    else source.appId?.let { state.layout.indexOfShortcut(it) }?.let(::homeCellPage)
+                val didMove = when {
+                    currentPage == targetPage -> false
+                    source.target is DropTarget.Widget -> model.moveWidgetTo(source.target.index, destination.index)
+                    source.appId != null -> model.applyDrop(source.appId, destination)
+                    else -> false
+                }
+                if (pageCanvas != null && !pageCanvas.isEmpty && itemKey != null) {
+                    val grabOffset = drag.origin - source.bounds.topLeft
+                    val dropLeft = (drag.pointer.x - grabOffset.x) - pageCanvas.left
+                    val dropTop = (drag.pointer.y - grabOffset.y) - pageCanvas.top
+                    val itemW = source.bounds.width.coerceAtLeast(with(finishDensity) { latestCellWidthDp.dp.toPx() })
+                    val itemH = source.bounds.height.coerceAtLeast(with(finishDensity) { latestRowHeightDp.dp.toPx() })
+                    val coord = HomePlacementMath.toFreeformCoord(
+                        page = targetPage,
+                        dropLeftPx = dropLeft,
+                        dropTopPx = dropTop,
+                        itemWidthPx = itemW,
+                        itemHeightPx = itemH,
+                        canvasWidthPx = pageCanvas.width,
+                        canvasHeightPx = pageCanvas.height,
+                        centerMagnetPx = with(finishDensity) { 14.dp.toPx() },
+                    )
+                    model.setFreeformCoord(itemKey, coord)
+                    true
+                } else didMove
+            }
             destination is DropTarget.Home && source.target is DropTarget.Widget -> model.moveWidgetTo(source.target.index, destination.index)
             destination is DropTarget.Home && folderDropTarget(source.appId, destination.index) != null ->
                 model.addAppToFolder(folderDropTarget(source.appId, destination.index)!!, source.appId!!)
@@ -806,21 +900,39 @@ fun LauncherScreen(
         }
     }.onSizeChanged { LiveDiscover.fullSize = androidx.compose.ui.geometry.Size(it.width.toFloat(), it.height.toFloat()) }.testTag("launcher-root").onGloballyPositioned { drag.landing.rootInWindow = it.boundsInWindow().topLeft }.homeDragInput(drag,
         enabled = sheet.isEmpty() && !showFirstRun && overlays.menu == null && !resize.active && pager.currentPage >= 0,
-        page = pager.currentPage, eligiblePages = eligibleDragPages, onStart = {
+        page = pager.currentPage, eligiblePages = eligibleDragPages,
+        onStart = {
             focus.clearFocus(); keyboard?.hide(); haptic.perform(FolioHaptic.PickedUp)
-            // The 0.6.9 motion pass: an app carried from Home or the dock lifts where it is and later lands (DragLanding).
             val carried = drag.source?.takeIf { (it.target is DropTarget.Home || it.target is DropTarget.Dock) && it.folderId == null }
                 ?.appId?.takeUnless(::isFolderId)
             drag.landing.begin(scope, carried, drag.pointer - drag.rootOrigin, FolioMotion.v2, dockReduceMotion)
-            // iPhone: holding an app shows its menu right away (no Android-style pick-up). Moving while still
-            // holding dismisses the menu, picks the app up and starts jiggle mode (see the effect below).
-            drag.source?.let { src ->
-                if (!homeEdit.active && src.appId != null && !isFolderId(src.appId) && src.folderId == null && src.target !is DropTarget.Widget)
-                    overlays.menu = src.appId
-            }
             if (drag.source?.folderId != null) overlays.folder = null
         },
-        onFinish = { cancelled -> finishDrag(cancelled) }, immediate = homeEdit.active)
+        onFinish = { cancelled -> finishDrag(cancelled) },
+        immediate = homeEdit.active,
+        holdController = holdController,
+        reduceMotion = dockReduceMotion,
+        onStartAppDrag = { src, startScale, _ ->
+            focus.clearFocus(); keyboard?.hide(); haptic.perform(FolioHaptic.PickedUp)
+            drag.landing.begin(scope, src.appId, drag.pointer - drag.rootOrigin, FolioMotion.v2, dockReduceMotion, startScale = startScale)
+            homeEdit.start()
+        },
+        onOpenMenu = { src ->
+            if (focusLock != null) {
+                haptic.perform(FolioHaptic.Refuse); lockNotice++; false
+            } else {
+                focus.clearFocus(); keyboard?.hide(); haptic.perform(FolioHaptic.Step)
+                menuFastDissolve = false
+                overlays.menu = src.appId
+                true
+            }
+        },
+        onPromoteMenuToDrag = { src ->
+            menuFastDissolve = true
+            haptic.perform(FolioHaptic.PickedUp)
+            drag.landing.begin(scope, src.appId, drag.pointer - drag.rootOrigin, FolioMotion.v2, dockReduceMotion, startScale = HoldGestureTransitions.MENU_ICON_SCALE)
+            homeEdit.start()
+        })
         .twoFingerSwipeDown(FolioAction.entries.firstOrNull { it.name == state.triggerActions[FolioTrigger.TWO_FINGER_DOWN.name] }
             ?.takeIf { it != FolioAction.NONE && sheet.isEmpty() && !homeEdit.active }) { FolioActions.run(launcherActivity, it) }) { ProvideJiggle(homeEdit) {
         val panelWide = androidx.compose.ui.platform.LocalConfiguration.current.fitsRegularHomeLayout()
@@ -842,7 +954,29 @@ fun LauncherScreen(
         // It gives way to the dim rather than darkening the same pixels twice, and stands down where Home's text is dark ink
         // and a dark scrim would take contrast away. See HomeScrim.
         val scrim = HomeScrim.of(state.homeScrim, homeInk.dark, dim)
-        CompositionLocalProvider(LocalOpenMenuId provides overlays.menu, LocalWidgetStacks provides state.widgetStacks, LocalHomeDarkening provides HomeDarkening(dim, scrim), LocalStackRotate provides state.stackRotate, LocalHomeApps provides homeApps,
+        val homeBackdrop = com.folioplus.fork.glass.rememberHomeBackdropHost() // [FOLIO+]
+        val wallpaperPrismalLayer = rememberPrismalGlassLayer() // [FOLIO+]
+        val scenePrismalLayer = rememberPrismalGlassLayer() // [FOLIO+]
+        val duolioGlassConfig = remember(state.liquidRefractionEnabled, state.liquidAmount, state.glassToneMode, state.glassFinish, tone.prefersDarkText) {
+            state.duolioGlassConfig(overLight = tone.prefersDarkText)
+        }
+        val duolioLiquidSettings = remember(
+            state.glassToneMode,
+            state.blurAmount,
+            state.tintAmount,
+            state.liquidAmount,
+            state.gyroSpecularEnabled,
+        ) { state.duolioLiquidGlassSettings() }
+        val duolioLiquidSettingsState = remember { mutableStateOf(duolioLiquidSettings) }
+        duolioLiquidSettingsState.value = duolioLiquidSettings
+        val duolioLiquidSettingsProvider = remember { { duolioLiquidSettingsState.value } }
+        CompositionLocalProvider(LocalOpenMenuId provides overlays.menu, LocalHoldGesture provides holdController, LocalWidgetStacks provides state.widgetStacks, LocalWidgetStackOptions provides state.widgetStackOptions, LocalHomeDarkening provides HomeDarkening(dim, scrim), LocalStackRotate provides state.stackRotate, LocalHomeApps provides homeApps,
+            com.folioplus.fork.glass.LocalHomeBackdrop provides homeBackdrop,
+            LocalPrismalWallpaperBackdrop provides wallpaperPrismalLayer,
+            LocalPrismalSceneBackdrop provides scenePrismalLayer,
+            LocalDuolioGlassConfig provides duolioGlassConfig,
+            LocalDuolioLiquidGlassSettings provides duolioLiquidSettings,
+            LocalDuolioLiquidGlassSettingsProvider provides duolioLiquidSettingsProvider,
             LocalBigClockStyles provides bigClockStyles,
             LocalHomeInk provides homeInk, LocalDuoPalette provides palette,
             // Remembered so every icon isn't recomposed each time Home recomposes (a new lambda changes the local).
@@ -869,15 +1003,28 @@ fun LauncherScreen(
         // smear. Only Android's wallpaper drifts now, and the system is what moves it (DYN-11: Reduce Motion leaves
         // it still); a picture of Folio's has no spare width to slide, so it stays where it is.
         val backgroundMoves = state.wallpaperMotion && !LocalReduceMotion.current
-        // The scrim (iOS's legibility gradient, A11Y-9 and DES-16) rides inside the layer the background is already cached in, so it costs nothing per frame.
-        if (!state.systemWallpaper || !launcherActivity.showsWallpaper) DuneWallpaper(Modifier.foldMotionWallpaper(), scrim = scrim)
-        else {
-            if (backgroundMoves) SystemWallpaperParallax(nativePager)
-            // Android's wallpaper is the system's to draw, so there is no cached layer of Folio's to bake the scrim
-            // into: here it is two gradient bands of fill a frame, in the window's own render node, with no new layer.
-            if (scrim.draws) Box(Modifier.fillMaxSize().homeScrim(scrim))
+        // Z-LAYER 1: Wallpaper + Workspace + Dock + Widgets + Side Bar. Blurred ONLY by MenuBlur so
+        // Z-Layer 2 (dismiss scrim) and Z-Layer 3 (floating focused icon + AppContextMenu card) remain 100% crisp.
+        HomeMenuBlurredLayer(
+            menuBlur = if (!LauncherPages.isOpen(launcherActivity) && !SettingsPeek.active) MenuBlur.level(launcherActivity) else 0f,
+        ) {
+        Box(Modifier.fillMaxSize().prismalGlassLayer(scenePrismalLayer)) {
+        // Spatial wallpaper depth zoom (Spotlight / App Folder open) + subtle multi-page horizontal parallax (#Step 4 Track 3).
+        Box(Modifier.fillMaxSize().prismalGlassLayer(wallpaperPrismalLayer)) {
+            HomeDepthParallaxBackdrop(
+                host = homeBackdrop,
+                systemWallpaper = state.systemWallpaper && launcherActivity.showsWallpaper,
+                backgroundMoves = backgroundMoves,
+                reduceMotion = LocalReduceMotion.current,
+                scrim = scrim,
+                dim = dim,
+                nativePager = nativePager,
+                pageCount = visibleHomePages,
+                depthProgress = depthProgress,
+                skipBackdropRecord = skipBackdropRecord,
+                onSystemWallpaperLuminanceGrid = onSystemWallpaperLuminanceGrid,
+            )
         }
-        if (dim > 0f) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = dim)))
         // Behind the grid: a removed icon's copy plays out in the cell that was just emptied.
         RemovedIconsHost(removedIcons)
         // Home never moves for the keyboard: including IME insets here re-measured the whole grid on every
@@ -905,7 +1052,16 @@ fun LauncherScreen(
             val wide = maxWidth.value * classScale >= EXPANDED_HOME_MIN_WIDTH_DP && maxHeight.value * classScale >= HOME_REGULAR_MIN_HEIGHT_DP
             val layoutScreen = layoutScreenFor(maxWidth.value, maxHeight.value, classScale)
             val boxHeightDp = maxHeight.value
-            val preset = state.presetFor(layoutScreen)
+            val rawPreset = state.presetFor(layoutScreen)
+            val slabVersion by com.folioplus.fork.slab.SlabErgonomicsStore.version.collectAsStateWithLifecycle() // [FOLIO+]
+            val slabConfig = remember(slabVersion) { com.folioplus.fork.slab.SlabErgonomicsStore.load(launcherActivity) }
+            val triggerVersion by com.folioplus.fork.overlay.TopTriggerStore.version.collectAsStateWithLifecycle() // [FOLIO+]
+            val topTriggerConfig = remember(triggerVersion) { com.folioplus.fork.overlay.TopTriggerStore.load(launcherActivity) }
+            val isSlabPhone = com.folioplus.fork.slab.SlabErgonomics.isTallSlabPhone(maxWidth.value, maxHeight.value, classScale)
+            val preset = remember(rawPreset, maxWidth.value, maxHeight.value, classScale, slabConfig) {
+                com.folioplus.fork.slab.SlabErgonomics.tunedPreset(rawPreset, maxWidth.value, maxHeight.value, classScale, slabConfig)
+            } // [FOLIO+]
+            SideEffect { activeDockWidthDp = preset.dockWidth.dp }
             val density = LocalDensity.current
             val inLibrary = pager.currentPage == visibleHomePages
             var statusHeight by remember { mutableFloatStateOf(0f) }
@@ -913,9 +1069,25 @@ fun LauncherScreen(
             // and the dock becomes a place bigger. Gone again as soon as the drag ends.
             // A tall window has room for more dock places than a short one (see dockCapacity).
             val dockPlaces = dockCapacity(maxHeight.value, preset.iconSize, preset.dockSize)
-            SideEffect { model.dockCapacity = dockPlaces }
-            val dockOpenPlace = drag.active && drag.source?.appId != null && drag.source?.target !is DropTarget.Dock &&
-                state.dock.size < dockPlaces && state.dock.none { it == null }
+            val regularHome = fitsRegularHomeLayout(maxWidth.value, maxHeight.value, classScale)
+            val tallRegular = regularHome && maxHeight.value > maxWidth.value
+            val provisionalHorizontalDock = when (preset.sanitized().dockPlacement) {
+                DockPlacement.AUTOMATIC -> tallRegular
+                DockPlacement.SIDE -> false
+                DockPlacement.BOTTOM -> regularHome || (maxHeight.value > maxWidth.value && maxHeight.value >= HOME_REGULAR_MIN_HEIGHT_DP)
+            }
+            val dockScrollable = com.folioplus.fork.core.ForkFeatureFlags.SIDEBAR_CONTINUOUS_SCROLL_AND_CAPSULE &&
+                state.dockScrollable && !provisionalHorizontalDock
+            val effectiveDockPlaces = com.folioplus.fork.dock.SideBarScrollMath.effectiveDockCapacity(
+                dockScrollable = dockScrollable,
+                horizontalDock = provisionalHorizontalDock,
+                standardCapacity = dockPlaces,
+                overhaulEnabled = com.folioplus.fork.core.ForkFeatureFlags.SIDEBAR_CONTINUOUS_SCROLL_AND_CAPSULE,
+            )
+            SideEffect { model.dockCapacity = effectiveDockPlaces }
+            val dockOpenPlace = ((drag.active && drag.source?.appId != null && drag.source?.target !is DropTarget.Dock) ||
+                (homeEdit.active && dockScrollable)) &&
+                state.dock.size < effectiveDockPlaces && state.dock.lastOrNull() != null
             val shownDock = if (dockOpenPlace) state.dock + null else state.dock
             val fillRows = rememberGateOpen(FeatureGate.WIDGETS_FILL_ROWS)
             val duoSpacing = rememberGateOpen(FeatureGate.DUO_SPACING)
@@ -926,7 +1098,13 @@ fun LauncherScreen(
                 else -> 0.dp
             }
             val windowHeightDp = maxHeight.value
-            val geometry = homeGeometry(maxWidth.value, maxHeight.value, preset, state.labels, dockSlots = shownDock.size, statusRail = state.verticalStatus,
+            val geometry = homeGeometry(maxWidth.value, maxHeight.value, preset, state.labels,
+                dockSlots = com.folioplus.fork.dock.SideBarScrollMath.geometrySlotCount(
+                    shownSlots = shownDock.size,
+                    dockScrollable = dockScrollable,
+                    horizontalDock = provisionalHorizontalDock,
+                    overhaulEnabled = com.folioplus.fork.core.ForkFeatureFlags.SIDEBAR_CONTINUOUS_SCROLL_AND_CAPSULE,
+                ), statusRail = state.verticalStatus,
                 statusHeight = if (state.verticalStatus) statusHeight + 22f else 0f,
                 labelHeight = with(density) { (LocalLabelSize.current.lineSp * glanceFontFactor(fontScale)).sp.toDp().value } + 6f, inLibrary = inLibrary,
                 homeBottomSpace = if (isDefaultHome) 44f else 88f,
@@ -939,6 +1117,10 @@ fun LauncherScreen(
                 widgetsFillRows = fillRows,
                 foldAtCenter = hinge?.vertical == true, fillSpace = state.homeRows == 0, shrinkIconsForRows = state.homeRows > BASE_APP_ROWS,
                 duoSpacing = duoSpacing)
+            val editControlsOnRail = state.verticalStatus && !geometry.expanded &&
+                windowHeightDp - (geometry.dockTop + geometry.dockHeight) >= 2 * (dockIconSize(geometry.iconSize).coerceAtLeast(FolioTouch.MIN.toFloat()) + FolioSpace.SMALL) + 24f
+            val slabRailBuffer = com.folioplus.fork.slab.SlabErgonomics.effectiveEdgeGapDp(0f, isSlabPhone, geometry.horizontalDock, slabConfig).dp // [FOLIO+]
+            val railEdgeGap = 12.dp + caseFitInset + slabRailBuffer // [FOLIO+]
             // Half folded like a laptop: the status (information) stays above the hinge and the dock (controls) goes
             // below it, like Folio's other fold-aware panels; the dock scrolls if the lower half is short.
             val tableHinge = hinge?.takeIf { it.active && !it.vertical }
@@ -957,6 +1139,9 @@ fun LauncherScreen(
                 !launcherActivity.isInMultiWindowMode
             LaunchedEffect(measuresRows, layoutScreen, geometry.fitAppRows) { if (measuresRows) model.recordHomeFit(layoutScreen, geometry.fitAppRows) }
             SideEffect {
+                latestCellWidthDp = geometry.cellWidth
+                latestRowHeightDp = geometry.rowHeight
+                latestWidgetHeightDp = geometry.widgetHeight
                 resize.pitchX = with(density) { geometry.cellWidth.dp.toPx() }
                 resize.pitchY = with(density) { minOf((geometry.widgetHeight + 18f) / 2f, geometry.rowHeight).dp.toPx() }
                 resize.topPitch = with(density) { ((geometry.widgetHeight + 18f) / 2f).dp.toPx() }
@@ -996,7 +1181,7 @@ fun LauncherScreen(
             val contentWidth = maxWidth
             val panelWidth = maxWidth - geometry.homeWidth.dp
             // A phone-sized screen keeps the status Side Bar beside Home even with the dock at the bottom.
-            val pagerWidth = if (geometry.horizontalDock && !geometry.dockBesideRail) maxWidth else maxWidth - preset.dockWidth.dp - 28.dp
+            val pagerWidth = if (geometry.horizontalDock && !geometry.dockBesideRail) maxWidth else maxWidth - preset.dockWidth.dp - 28.dp - slabRailBuffer // [FOLIO+]
             // DUO_PANE_GAP: flat, the left page sits closer to the right one so the two halves read as one Home; partly folded
             // (a vertical book hinge that is active), it springs back to the middle of the left half to clear the crease.
             val duoPaneGap = state.unfoldedSeamlessGap
@@ -1027,6 +1212,7 @@ fun LauncherScreen(
                 !launcherActivity.backgrounds.pickerPending && widgets.setupStatus == null &&
                 widgets.reconfigureWidgetId == null
             val libraryPullZone = with(density) { 40.dp.toPx() }
+            val topTriggerRootWidthPx = with(density) { maxWidth.toPx() }
             Box(Modifier.fillMaxSize().onGloballyPositioned {
                 gestureOriginInRoot = it.boundsInRoot().topLeft
                 gestureOriginInWindow = it.boundsInWindow().topLeft
@@ -1035,6 +1221,10 @@ fun LauncherScreen(
                 pageGestures,
                 motion = workspaceMotion,
                 enabled = pagerInputEnabled,
+                topSplitFraction = topTriggerConfig.splitFraction,
+                topTriggerConfig = if (com.folioplus.fork.core.ForkFeatureFlags.TOP_TRIGGER_CUSTOM_ZONE) topTriggerConfig else null,
+                rootOriginProvider = { gestureOriginInWindow },
+                rootWidthPxProvider = { topTriggerRootWidthPx },
                 // Positive IDs are provider-owned Android views. Leave their vertical
                 // stream untouched so scrollable widgets retain native gesture handling.
                 // A dock that is already scrolled, or magnifies under the finger, also gets first use of a downward drag.
@@ -1124,22 +1314,35 @@ fun LauncherScreen(
                         onTurnOnWork = { model.turnOnWork(it) },
                         onActions = { overlays.menu = it.id }, onWidget = { if (focusLock != null) lockNotice++ else { picker.slot = it; sheet = "widgetActions" } },
                         onFolder = { overlays.folder = it },
+                        onFolderLongPress = { id ->
+                            if (focusLock != null) lockNotice++ else { haptic.perform(FolioHaptic.Step); folderActionId = id }
+                        },
+                        onShrinkFolder = { id ->
+                            if (focusLock != null) lockNotice++ else model.toggleFolderLarge(id)
+                        },
                         onEmptyWidget = onEmptyLongPress,
                         onMove = { id, offset -> if (focusLock != null) lockNotice++ else model.move(id, offset) },
                         onProblem = onProblem,
                         libraryBack = { libraryBack }, libraryPlace = libraryPlace,
+                        appLibraryStyle = state.appLibraryStyle,
+                        onAppLibraryStyleChange = model::setAppLibraryStyle,
+                        onOpenCategoryManager = { showCategoryManager = true },
+                        onExitLaunchpad = { scope.launch { pager.animateScrollToPage(lastHomePage.coerceIn(0, homePages - 1)) } },
+                        onCanvasBounds = { pageIdx, bounds -> homeCanvasBounds[pageIdx] = bounds },
                         leftPageContent = leftPageContent,
                         besideContent = if (todayMode && state.todayUnfolded == "BESIDE") todayContent else null,
+                        editControlsOnRail = editControlsOnRail,
                     )
                 }
             } else {
+                val isLaunchpadActive = pager.currentPage == visibleHomePages && state.appLibraryStyle == AppLibraryStyle.MACOS_LAUNCHPAD && sheet.isEmpty() && !homeEdit.active
                 HorizontalPager(nativePager, pagerModifier,
                     // Keep adjacent Home panes attached so ordinary back-and-forth paging does
                     // not synchronously inflate provider RemoteViews inside the gesture frame.
                     // Discover is two physical positions before Home 2. Retain both Home
                     // neighbors to avoid reinflating Home 2's RemoteViews during native exit.
                     beyondViewportPageCount = if (firstHome > 0) 2 else 1,
-                    userScrollEnabled = !drag.active && !resize.active, flingBehavior = pageFling,
+                    userScrollEnabled = !drag.active && !resize.active && !isLaunchpadActive, flingBehavior = pageFling,
                     key = { if (it < firstHome) "discover" else if (it - firstHome == visibleHomePages) "library" else "home-${it - firstHome}" }) { physicalPage ->
                     val page = physicalPage - firstHome
                     if (page == -1) {
@@ -1158,7 +1361,11 @@ fun LauncherScreen(
                                 .padding(top = FolioSpace.LARGE.dp, bottom = bottomSpace)
                                 .padding(libraryEdges(geometry.horizontalDock && !geometry.dockBesideRail && state.verticalStatus, preset.dockWidth, state.leftHanded,
                                     spansWindow = geometry.horizontalDock && !geometry.dockBesideRail)).testTag("library-page"),
-                            drag = drag, page = visibleHomePages, onLaunchFrom = onLaunchFrom, onTurnOnWork = { model.turnOnWork(it) }, place = libraryPlace)
+                            drag = drag, page = visibleHomePages, onLaunchFrom = onLaunchFrom, onTurnOnWork = { model.turnOnWork(it) }, place = libraryPlace,
+                            appLibraryStyle = state.appLibraryStyle, onAppLibraryStyleChange = model::setAppLibraryStyle,
+                            appCategoryConfig = state.customCategories,
+                            onOpenCategoryManager = { showCategoryManager = true },
+                            onExitLaunchpad = { scope.launch { pager.animateScrollToPage(lastHomePage.coerceIn(0, homePages - 1)) } })
                     } else {
                         // Centered beside the rail when the grid is narrower than the space (short, wide windows).
                         // Page Effects turn the page as it goes by, and only here, where one page fills the window.
@@ -1175,9 +1382,17 @@ fun LauncherScreen(
                                     onLaunch = onLaunchFrom, onActions = { overlays.menu = it.id },
                                     onWidget = { if (focusLock != null) lockNotice++ else { picker.slot = it; sheet = "widgetActions" } },
                                     onFolder = { overlays.folder = it },
+                                    onFolderLongPress = { id ->
+                                        if (focusLock != null) lockNotice++ else { haptic.perform(FolioHaptic.Step); folderActionId = id }
+                                    },
+                                    onShrinkFolder = { id ->
+                                        if (focusLock != null) lockNotice++ else model.toggleFolderLarge(id)
+                                    },
                                     onEmptyWidget = onEmptyLongPress,
                                     onMove = { id, offset -> if (focusLock != null) lockNotice++ else model.move(id, offset) },
-                                    onProblem = onProblem)
+                                    onProblem = onProblem,
+                                    onCanvasBounds = { _, bounds -> homeCanvasBounds[page] = bounds },
+                                    editControlsOnRail = editControlsOnRail)
                             }
                             // The pane starts with a 16 dp margin before its grid. With nothing beside the page (dock at the
                             // bottom, no Side Bar) the Row centers the page in the window, so the same margin after it keeps
@@ -1188,7 +1403,7 @@ fun LauncherScreen(
                 }
             } }
             if (state.verticalStatus) StatusRail(deviceStatus,
-                Modifier.align(railTop(state.leftHanded)).railEdge(state.leftHanded, 12.dp + caseFitInset).offset(y = statusTopShown.dp)
+                Modifier.align(railTop(state.leftHanded)).railEdge(state.leftHanded, railEdgeGap).offset(y = statusTopShown.dp)
                     .width(preset.dockWidth.dp).onSizeChanged {
                         // The whole rail, location slot included: the dock goes below all of it.
                         statusHeight = with(density) { it.height.toDp().value }
@@ -1202,10 +1417,24 @@ fun LauncherScreen(
                 island = if (state.island && state.railActivities) ({
                     RailLiveActivity(IslandListenerService.activity.collectAsStateWithLifecycle().value
                         ?.takeUnless { it is IslandActivity.Call && "CALL" in state.islandEventsOff }, preset.dockWidth.dp)
-                }) else null)
+                }) else null,
+                maxCapsuleHeightDp = if (geometry.horizontalDock) {
+                    (boxHeightDp - geometry.dockBarHeight - statusTopShown - controlsSpace.value - 24f)
+                        .coerceAtLeast(com.folioplus.fork.status.StatusModulesPolicy.MIN_STATUS_HEIGHT_DP)
+                } else {
+                    com.folioplus.fork.status.StatusModulesPolicy.computeMaxCapsuleHeightDp(
+                        dockTopShownDp = dockTopShown,
+                        statusTopShownDp = statusTopShown,
+                    )
+                })
             // Background and border without clipping, so Harbor-style magnified icons can grow past the rail.
             // Portrait unfolded (iPhone Duo): a horizontal dock bar centered along the bottom, above the page controls.
-            val dockPitch = geometry.dockPitch
+            val dockPitch = com.folioplus.fork.slab.SlabErgonomics.classicBottomDockPitchDp(
+                basePitchDp = geometry.dockPitch,
+                barRoomDp = geometry.dockBarRoom,
+                slotCount = shownDock.size,
+                enablePolish = slabConfig.enabled && isSlabPhone && geometry.horizontalDock,
+            ) // [FOLIO+]
             val dockBarFull = (dockPitch * shownDock.size + 16f).dp
             // More dock apps than the window has room for: the bar stops at the room it has and scrolls.
             val fromRoom = if (geometry.dockBarRoom > 0f) minOf(dockBarFull, geometry.dockBarRoom.dp) else dockBarFull
@@ -1250,7 +1479,7 @@ fun LauncherScreen(
                 val moveLabel = stringResource(R.string.move_dock)
                 val upLabel = stringResource(R.string.move_dock_up)
                 val downLabel = stringResource(R.string.move_dock_down)
-                Box(Modifier.align(railTop(state.leftHanded)).railEdge(state.leftHanded, 12.dp + caseFitInset)
+                Box(Modifier.align(railTop(state.leftHanded)).railEdge(state.leftHanded, railEdgeGap)
                     // Under the dock, but never lower than a touch target above the bottom of the window.
                     .offset(y = minOf(dockTopShown + dockHeightShown + 4f, boxHeightDp - FolioTouch.MIN - 8f).dp).width(preset.dockWidth.dp).height(FolioTouch.MIN.dp)
                     .onGloballyPositioned { grabberBounds = it.boundsInRoot(); grabberTop = it.positionInWindow().y }
@@ -1271,40 +1500,266 @@ fun LauncherScreen(
                     }
                 }
             }
-            if (!dockAwayForToday) OwnMethod { Box((if (geometry.horizontalDock) (if (hinge?.active == true && hinge.vertical)
-                    // Half folded like a book: the bar sits centered on the trailing half, off the hinge.
-                    Modifier.align(Alignment.BottomEnd).padding(end = ((contentWidth / 2 - dockBarWidthShown) / 2).coerceAtLeast(0.dp))
-                else if (geometry.dockBesideRail)
-                    // Centered under the grid, which sits beside the status Side Bar.
-                    Modifier.align(if (state.leftHanded) Alignment.BottomEnd else Alignment.BottomStart)
-                        .padding(start = if (state.leftHanded) 0.dp else ((pagerWidth + FolioSpace.LARGE.dp - dockBarWidthShown) / 2).coerceAtLeast(0.dp),
-                            end = if (state.leftHanded) ((pagerWidth + FolioSpace.LARGE.dp - dockBarWidthShown) / 2).coerceAtLeast(0.dp) else 0.dp)
-                    else Modifier.align(Alignment.BottomCenter))
-                    .padding(bottom = controlsSpace + FolioSpace.SMALL.dp + caseFitInset)
-                    .width(dockBarWidthShown).height(geometry.dockBarHeight.dp)
-                else Modifier.align(railTop(state.leftHanded)).railEdge(state.leftHanded, 12.dp + caseFitInset).offset(y = dockTopShown.dp)
-                    .width(preset.dockWidth.dp).height(dockRailHeightShown.dp)).graphicsLayer {
-                    translationX = dockShake.value * this.density
-                    if (dockStepsAsideForToday) {
-                        // Read here, not in composition, so following the swipe doesn't recompose the screen.
-                        val towardToday = (1f - nativePager.currentPage - nativePager.currentPageOffsetFraction).coerceIn(0f, 1f)
-                        alpha = 1f - towardToday
-                        translationY = towardToday * size.height * .6f
+            if (!dockAwayForToday) OwnMethod {
+                val effectiveMagnifyAmount = TweakOptions.magnifyAmount(state.tweakOptions)
+                val effectiveMagnify = FeatureScopes.on(state.featureScopes, "dockMagnify", state.dockMagnify, screenFor(wide)) &&
+                    !dockReduceMotion
+                val magnifyTickOn = TweakOptions.on(state.tweakOptions, "dockMagnify", "tick")
+                val glassDockEnabled = com.folioplus.fork.core.ForkFeatureFlags.SIDEBAR_CONTINUOUS_SCROLL_AND_CAPSULE
+                val legacyDockBgModifier = Modifier.background(Glass.copy(alpha = state.statusStyle.railGlass), RoundedCornerShape(FolioRadius.RAIL.dp))
+                    .border(1.dp, LocalGlassLook.current.outlineColor, RoundedCornerShape(FolioRadius.RAIL.dp))
+                if (geometry.horizontalDock) {
+                    LiquidGlassSurface(
+                        role = GlassSurfaceRole.HOME_WALLPAPER_GLASS,
+                        surfaceKind = com.folioplus.fork.glass.GlassSurfaceKind.SIDE_BAR_CAPSULE,
+                        cornerRadius = FolioRadius.RAIL.dp,
+                        reduceMotion = dockReduceMotion,
+                        enabled = glassDockEnabled,
+                        modifier = (if (hinge?.active == true && hinge.vertical)
+                            // Half folded like a book: the bar sits centered on the trailing half, off the hinge.
+                            Modifier.align(Alignment.BottomEnd).padding(end = ((contentWidth / 2 - dockBarWidthShown) / 2).coerceAtLeast(0.dp))
+                        else if (geometry.dockBesideRail)
+                            // Centered under the grid, which sits beside the status Side Bar.
+                            Modifier.align(if (state.leftHanded) Alignment.BottomEnd else Alignment.BottomStart)
+                                .padding(start = if (state.leftHanded) 0.dp else ((pagerWidth + FolioSpace.LARGE.dp - dockBarWidthShown) / 2).coerceAtLeast(0.dp),
+                                    end = if (state.leftHanded) ((pagerWidth + FolioSpace.LARGE.dp - dockBarWidthShown) / 2).coerceAtLeast(0.dp) else 0.dp)
+                        else Modifier.align(Alignment.BottomCenter))
+                            .padding(bottom = controlsSpace + state.bottomDockVerticalOffsetDp.dp + caseFitInset)
+                            .width(dockBarWidthShown).height(geometry.dockBarHeight.dp)
+                            .graphicsLayer {
+                                translationX = dockShake.value * this.density
+                                if (dockStepsAsideForToday) {
+                                    // Read here, not in composition, so following the swipe doesn't recompose the screen.
+                                    val towardToday = (1f - nativePager.currentPage - nativePager.currentPageOffsetFraction).coerceIn(0f, 1f)
+                                    alpha = 1f - towardToday
+                                    translationY = towardToday * size.height * .6f
+                                }
+                                // Composite the stationary dock independently of the shared pager layer (not while magnifying: it would clip).
+                                compositingStrategy = if (state.dockMagnify) androidx.compose.ui.graphics.CompositingStrategy.Auto
+                                    else androidx.compose.ui.graphics.CompositingStrategy.Offscreen
+                            }
+                            .then(if (glassDockEnabled) Modifier else legacyDockBgModifier)
+                            .testTag("dock"),
+                    ) {
+                        Column((if (dockBarScrolls) Modifier.fillMaxHeight().horizontalEdgeFade(dockBarScroll).horizontalScroll(dockBarScroll) else Modifier.fillMaxSize()).padding(horizontal = FolioSpace.SMALL.dp)) {
+                            DockAppColumn(shownDock, previewLayout.dock, appsById, dockPitchShown,
+                                geometry.dockIcon, drag, insertionTarget,
+                                onLaunch = onLaunchFrom, onChoose = { dockSlot = it; sheet = "dock" },
+                                magnify = effectiveMagnify, leftHanded = state.leftHanded, horizontal = true,
+                                magnifyAmount = effectiveMagnifyAmount, magnifyTick = magnifyTickOn)
+                        }
                     }
-                    // Composite the stationary dock independently of the shared pager layer (not while magnifying: it would clip).
-                    compositingStrategy = if (state.dockMagnify) androidx.compose.ui.graphics.CompositingStrategy.Auto
-                        else androidx.compose.ui.graphics.CompositingStrategy.Offscreen
-                }.background(Glass.copy(alpha = state.statusStyle.railGlass), RoundedCornerShape(FolioRadius.RAIL.dp))
-                .border(1.dp, LocalGlassLook.current.outlineColor, RoundedCornerShape(FolioRadius.RAIL.dp)).testTag("dock")) {
-                Column(if (geometry.horizontalDock) (if (dockBarScrolls) Modifier.fillMaxHeight().horizontalEdgeFade(dockBarScroll).horizontalScroll(dockBarScroll) else Modifier.fillMaxSize()).padding(horizontal = FolioSpace.SMALL.dp) else Modifier.padding(vertical = FolioSpace.SMALL.dp).edgeFade(dockScroll).verticalScroll(dockScroll)) {
-                    DockAppColumn(if (geometry.horizontalDock) shownDock else shownDock.take(geometry.dockShownSlots), if (geometry.horizontalDock) previewLayout.dock else previewLayout.dock.take(geometry.dockShownSlots), appsById, dockPitchShown,
-                        geometry.dockIcon, drag, insertionTarget,
-                        onLaunch = onLaunchFrom, onChoose = { dockSlot = it; sheet = "dock" },
-                        magnify = FeatureScopes.on(state.featureScopes, "dockMagnify", state.dockMagnify, screenFor(wide)) &&
-                            !LocalReduceMotion.current, leftHanded = state.leftHanded, horizontal = geometry.horizontalDock,
-                        magnifyAmount = TweakOptions.magnifyAmount(state.tweakOptions), magnifyTick = TweakOptions.on(state.tweakOptions, "dockMagnify", "tick"))
+                } else {
+                    val bleedWidthDp = if (com.folioplus.fork.core.ForkFeatureFlags.SIDEBAR_CONTINUOUS_SCROLL_AND_CAPSULE) {
+                        com.folioplus.fork.dock.SideBarScrollMath.computeBleedWidthDp(geometry.dockIcon, effectiveMagnifyAmount)
+                    } else 0f
+                    val topPadPx = with(density) { FolioSpace.SMALL.dp.toPx() }
+                    val dockPitchPx = with(density) { dockPitchShown.dp.toPx() }
+                    val harborTracker = remember { com.folioplus.fork.dock.HarborTouchTracker() }
+                    val dockVisibleSlots = if (dockScrollable) shownDock else shownDock.take(geometry.dockShownSlots)
+                    val dockPreviewSlots = if (dockScrollable) previewLayout.dock else previewLayout.dock.take(geometry.dockShownSlots)
+                    val dockHaptic = LocalHapticFeedback.current
+                    var viewportTopInRoot by remember { mutableFloatStateOf(0f) }
+                    var viewportLeftInRoot by remember { mutableFloatStateOf(0f) }
+                    var viewportRightInRoot by remember { mutableFloatStateOf(0f) }
+                    var viewportHeightPx by remember { mutableFloatStateOf(0f) }
+
+                    LaunchedEffect(drag.active) {
+                        if (drag.active) harborTracker.active.value = false
+                    }
+                    LaunchedEffect(dockScrollable, drag.active, drag.moved) {
+                        if (!dockScrollable || !drag.active || !drag.moved) return@LaunchedEffect
+                        val edgeZonePx = with(density) { com.folioplus.fork.dock.SideBarScrollMath.AUTO_SCROLL_EDGE_DP.dp.toPx() }
+                        val speedPxPerSec = with(density) { com.folioplus.fork.dock.SideBarScrollMath.DRAG_AUTO_SCROLL_DP_PER_SEC.dp.toPx() }
+                        val xSlopPx = with(density) { 24.dp.toPx() }
+                        var lastNanos = 0L
+                        while (drag.active && drag.moved) {
+                            val nowNanos = androidx.compose.runtime.withFrameNanos { it }
+                            val dtSec = if (lastNanos == 0L) 0.016f else ((nowNanos - lastNanos) / 1_000_000_000f).coerceIn(0.004f, 0.032f)
+                            lastNanos = nowNanos
+                            val maxStepPx = speedPxPerSec * dtSec
+                            val p = drag.pointer
+                            val insideX = p.x >= viewportLeftInRoot - xSlopPx && p.x <= viewportRightInRoot + xSlopPx
+                            val relY = p.y - viewportTopInRoot
+                            if (insideX && relY in 0f..viewportHeightPx && viewportHeightPx > 0f) {
+                                val delta = com.folioplus.fork.dock.SideBarScrollMath.computeEdgeAutoScrollDeltaPx(
+                                    pointerYInViewport = relY,
+                                    viewportHeightPx = viewportHeightPx,
+                                    edgeZonePx = edgeZonePx,
+                                    maxStepPx = maxStepPx,
+                                )
+                                if (delta != 0f) {
+                                    dockScroll.scrollBy(delta)
+                                }
+                            }
+                        }
+                    }
+                    RequestFastFrames(dockScroll.isScrollInProgress || harborTracker.active.value)
+
+                    // Outer Anchor spanning stationary glass capsule + transparent Harborline bleed corridor (#Step 3 Pillar 2).
+                    Box(Modifier.align(railTop(state.leftHanded)).railEdge(state.leftHanded, railEdgeGap).offset(y = dockTopShown.dp)
+                        .width(preset.dockWidth.dp + bleedWidthDp.dp).height(dockRailHeightShown.dp)
+                        .graphicsLayer {
+                            translationX = dockShake.value * this.density
+                        }) {
+                        // LAYER A: Stationary frosted iOS 27 Liquid Glass capsule backdrop (fixed width = preset.dockWidth).
+                        LiquidGlassSurface(
+                            role = GlassSurfaceRole.HOME_WALLPAPER_GLASS,
+                            surfaceKind = com.folioplus.fork.glass.GlassSurfaceKind.SIDE_BAR_CAPSULE,
+                            cornerRadius = FolioRadius.RAIL.dp,
+                            reduceMotion = dockReduceMotion,
+                            enabled = glassDockEnabled,
+                            modifier = Modifier.align(if (state.leftHanded) Alignment.CenterStart else Alignment.CenterEnd)
+                                .width(preset.dockWidth.dp).fillMaxHeight()
+                                .liquidGlassScrollStretch(androidx.compose.foundation.gestures.Orientation.Vertical, 0.075f)
+                                .then(if (glassDockEnabled) Modifier else legacyDockBgModifier)
+                                .run {
+                                    if (com.folioplus.fork.core.ForkFeatureFlags.SLAB_ERGONOMICS_POLISH && slabConfig.enabled && slabConfig.protectBackGestureEdge) {
+                                        val maxExclPx = with(density) { com.folioplus.fork.slab.SlabErgonomicsConfig.MAX_ANDROID_EDGE_EXCLUSION_DP.dp.roundToPx() }
+                                        val edgeBandPx = with(density) { (preset.dockWidth + 16f).dp.roundToPx() }
+                                        slabSideBarGestureExclusion(
+                                            enabled = true,
+                                            leftHanded = state.leftHanded,
+                                            maxExclusionHeightPx = maxExclPx,
+                                            edgeBandWidthPx = edgeBandPx,
+                                        )
+                                    } else this
+                                } // [FOLIO+]
+                                .testTag("dock"),
+                        ) {}
+
+                        // LAYER B: Outer soft-edge fade shell spanning capsule + bleed corridor (never blocks Home touches).
+                        Box(Modifier.fillMaxSize().edgeFade(
+                            top = { px -> if (dockScrollable && dockScroll.canScrollBackward) (dockScroll.value / px).coerceIn(0f, 1f) else 0f },
+                            bottom = { px ->
+                                if (dockScrollable && dockScroll.canScrollForward && dockScroll.maxValue != Int.MAX_VALUE) {
+                                    ((dockScroll.maxValue - dockScroll.value) / px).coerceIn(0f, 1f)
+                                } else 0f
+                            },
+                            size = com.folioplus.fork.dock.SideBarScrollMath.CAPSULE_EDGE_FADE_DP.dp,
+                        )) {
+                            // Inner scrollable capsule column (bounds strictly preset.dockWidth.dp so bleed never steals Home gestures).
+                            val hapticEnabled by rememberUpdatedState(magnifyTickOn)
+                            val magnifyOnNow by rememberUpdatedState(effectiveMagnify)
+                            val dragActiveNow by rememberUpdatedState(drag.active)
+                            val pitchNow by rememberUpdatedState(dockPitchPx)
+                            Column(Modifier.align(if (state.leftHanded) Alignment.TopStart else Alignment.TopEnd)
+                                .width(preset.dockWidth.dp).fillMaxHeight()
+                                .onGloballyPositioned { coords ->
+                                    val pos = coords.positionInRoot()
+                                    viewportTopInRoot = pos.y
+                                    viewportLeftInRoot = pos.x
+                                    viewportRightInRoot = pos.x + coords.size.width
+                                    viewportHeightPx = coords.size.height.toFloat()
+                                }
+                                .pointerInput(topPadPx) {
+                                    awaitEachGesture {
+                                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                        if (dragActiveNow) {
+                                            harborTracker.active.value = false
+                                            return@awaitEachGesture
+                                        }
+                                        harborTracker.viewportTouchY.floatValue = down.position.y
+                                        harborTracker.active.value = magnifyOnNow
+                                        var lastSlot = com.folioplus.fork.dock.SideBarScrollMath.slotAtScrollPosition(
+                                            viewportTouchY = down.position.y,
+                                            scrollOffsetPx = dockScroll.value.toFloat(),
+                                            topPadPx = topPadPx,
+                                            rowHeightPx = pitchNow,
+                                        )
+                                        while (true) {
+                                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                            if (!change.pressed) break
+                                            harborTracker.viewportTouchY.floatValue = change.position.y
+                                            val activeNow = magnifyOnNow && !dragActiveNow
+                                            harborTracker.active.value = activeNow
+                                            val curSlot = com.folioplus.fork.dock.SideBarScrollMath.slotAtScrollPosition(
+                                                viewportTouchY = change.position.y,
+                                                scrollOffsetPx = dockScroll.value.toFloat(),
+                                                topPadPx = topPadPx,
+                                                rowHeightPx = pitchNow,
+                                            )
+                                            if (curSlot != lastSlot && activeNow && hapticEnabled) {
+                                                lastSlot = curSlot
+                                                dockHaptic.perform(FolioHaptic.Scrub)
+                                            }
+                                        }
+                                        harborTracker.active.value = false
+                                    }
+                                }
+                                .verticalScroll(dockScroll, enabled = dockScrollable)
+                                .padding(vertical = FolioSpace.SMALL.dp)) {
+                                DockAppColumn(
+                                    savedDock = dockVisibleSlots,
+                                    previewDock = dockPreviewSlots,
+                                    appsById = appsById,
+                                    rowHeight = dockPitchShown,
+                                    iconSize = geometry.dockIcon,
+                                    drag = drag,
+                                    target = insertionTarget,
+                                    onLaunch = onLaunchFrom,
+                                    onChoose = { dockSlot = it; sheet = "dock" },
+                                    magnify = effectiveMagnify,
+                                    magnifyAmount = effectiveMagnifyAmount,
+                                    magnifyTick = magnifyTickOn,
+                                    leftHanded = state.leftHanded,
+                                    horizontal = false,
+                                    dockScrollOffsetPx = { dockScroll.value.toFloat() },
+                                    topPadPx = topPadPx,
+                                    externalTracker = harborTracker,
+                                )
+                            }
+                        }
+                        if (state.quickSwitcherEnabled && !homeEdit.active && !drag.active && !quickSwitcherOpen) {
+                            val triggerThresholdPx = with(density) { 28.dp.toPx() }
+                            val innerEdgeAlign = if (state.leftHanded) Alignment.CenterEnd else Alignment.CenterStart
+                            Box(
+                                Modifier
+                                    .align(innerEdgeAlign)
+                                    .width(24.dp)
+                                    .height(56.dp)
+                                    .pointerInput(state.leftHanded, triggerThresholdPx) {
+                                        var dxAcc = 0f
+                                        var dyAcc = 0f
+                                        detectHorizontalDragGestures(
+                                            onDragStart = { dxAcc = 0f; dyAcc = 0f },
+                                            onHorizontalDrag = { change, dragAmount ->
+                                                dxAcc += dragAmount
+                                                dyAcc += kotlin.math.abs(change.position.y - change.previousPosition.y)
+                                                val inward = if (state.leftHanded) dxAcc else -dxAcc
+                                                if (inward >= triggerThresholdPx && kotlin.math.abs(dxAcc) > dyAcc * 1.35f) {
+                                                    change.consume()
+                                                    dockHaptic.perform(FolioHaptic.Step)
+                                                    quickSwitcherOpen = true
+                                                    dxAcc = 0f
+                                                }
+                                            },
+                                        )
+                                    }
+                                    .clickable(
+                                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                                        indication = null,
+                                        onClickLabel = stringResource(R.string.quick_switcher_handle_cd),
+                                    ) {
+                                        dockHaptic.perform(FolioHaptic.Step)
+                                        quickSwitcherOpen = true
+                                    }
+                                    .testTag("quick-switcher-handle"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(
+                                    Modifier
+                                        .width(4.dp)
+                                        .height(36.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.White.copy(alpha = 0.42f)),
+                                )
+                            }
+                        }
+                    }
                 }
-            } }
+            }
             // Unfolded, the pager carries the extra left page beside Home, so a row centred on the whole pager lands
             // over that page's widgets rather than under the Home it belongs to (reported 20 Sep 2026). The extra
             // page's width is held out of the row, leaving it centred on Home on both screens.
@@ -1314,7 +1769,7 @@ fun LauncherScreen(
                 // In edit mode the page is pushed down for the bar, so these controls drop a little to stay clear of the last row.
                 // Not on a window whose page scrolls: the last row is reached by scrolling, and a dropped shelf would run into the
                 // system gesture bar and sit under a widget's remove badge.
-                .offset(y = animateDpAsState(if (!homeEdit.active || geometry.controlShelf) 0.dp else if (geometry.expanded) JIGGLE_BAR_CONTROLS_DROP else JIGGLE_BAR_CONTROLS_DROP_FOLDED, label = "controls drop").value)
+                .offset(y = animateDpAsState(computeControlsDropDp(homeEdit.active, geometry.controlShelf, editControlsOnRail, geometry.expanded).dp, label = "controls drop").value)
                 .padding(start = if (state.leftHanded) 0.dp else besideHome + FolioSpace.LARGE.dp,
                     end = if (state.leftHanded) besideHome + FolioSpace.LARGE.dp else 0.dp, bottom = FolioSpace.SNUG.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 if (!isDefaultHome && !homeEdit.active && !drag.active) PreviewBar(onUseAsHome = { sheet = ""; onMakeDefault() },
@@ -1485,14 +1940,9 @@ fun LauncherScreen(
             // The lift is as much as the strip above the bar allows, up to JIGGLE_BAR_LIFT: the pills' drawn top sits ~10 dp inside the bar's
             // box, and keeps 4 dp from the window's top edge. A short, wide window has no strip, so its bar stays on screen and Home gives
             // way for what the lift falls short by (HomePagePane reads it from here).
-            // Folded, the Side Bar carries Add and Done in edit mode, but only where its column has the room under the dock for two round
-            // controls: a short window (a phone held sideways) has none, and the controls then sat on the dock's last apps, so the bar
-            // at the top carries them there as it does unfolded. Judged from where the dock ends, not from a size class.
-            val editControlsOnRail = state.verticalStatus && !geometry.expanded &&
-                windowHeightDp - (geometry.dockTop + geometry.dockHeight) >= 2 * (dockIconSize(geometry.iconSize).coerceAtLeast(FolioTouch.MIN.toFloat()) + FolioSpace.SMALL) + 24f
             val barStripDp = if (barBoxTopPx < 0f) JIGGLE_BAR_LIFT else with(density) { barBoxTopPx.toDp() } + 6.dp
             SideEffect { homeEdit.barLift = barStripDp.coerceIn(0.dp, JIGGLE_BAR_LIFT) }
-            androidx.compose.animation.AnimatedVisibility(homeEdit.active && sheet.isEmpty(),
+            androidx.compose.animation.AnimatedVisibility(homeEdit.active && sheet.isEmpty() && !editControlsOnRail,
                 // At the top in every posture, as on iOS, clear of the Dynamic Island. Unfolded it used to sit at the bottom beside
                 // the page dots and the Library button, where Edit, Undo and Redo crowded them. Unfolded, the pills gather at the
                 // pager's far end, away from the island at the middle of the top edge.
@@ -1563,22 +2013,33 @@ fun LauncherScreen(
                     }
                 }
             }
-            if (!inLibrary && !drag.active) OwnMethod { Column(Modifier.align(railBottom(state.leftHanded)).railEdge(state.leftHanded, 12.dp + caseFitInset).padding(bottom = FolioSpace.SNUG.dp)
+            if (!inLibrary && !drag.active) OwnMethod { Column(Modifier.align(railBottom(state.leftHanded)).railEdge(state.leftHanded, railEdgeGap).padding(bottom = FolioSpace.SNUG.dp)
                 .width(preset.dockWidth.dp), horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(FolioSpace.SMALL.dp)) {
                 val controlSize = dockIconSize(geometry.iconSize).dp
                 if (homeEdit.active && editControlsOnRail) {
-                    CircleControl(Icons.Rounded.Add, stringResource(R.string.add_widget), "rail-add-widget", controlSize) {
-                        val editPage = pager.currentPage.coerceIn(0, homePages - 1)
+                    val editPage = pager.currentPage.coerceIn(0, homePages - 1)
+                    val editControlSize = controlSize.coerceIn(40.dp, 46.dp)
+                    // Bottom-right vertical Edit Mode stack: Edit, Undo, Redo stacked above + (Add Widget) and Done.
+                    Box(Modifier.onGloballyPositioned { editPillBounds = it.boundsInWindow().roundToIntRect() }) {
+                        CircleControl(Icons.Rounded.Edit, stringResource(R.string.edit), "rail-edit", editControlSize) {
+                            overlays.emptyCell = homeEdit.lastEmptyIndex?.takeIf { homeCellPage(it) == editPage } ?: homeCellIndex(editPage, 0)
+                        }
+                    }
+                    CircleControl(Icons.AutoMirrored.Rounded.Undo, stringResource(R.string.undo), "rail-undo", editControlSize, enabled = state.canUndoEdit) {
+                        haptic.perform(FolioHaptic.Commit); model.undoEdit()
+                    }
+                    CircleControl(Icons.AutoMirrored.Rounded.Redo, stringResource(R.string.redo), "rail-redo", editControlSize, enabled = model.canRedoEdit(state.layout)) {
+                        haptic.perform(FolioHaptic.Commit); model.redoEdit()
+                    }
+                    CircleControl(Icons.Rounded.Add, stringResource(R.string.add_widget), "rail-add-widget", editControlSize) {
                         picker.slot = model.nextWidgetSlot()
                         picker.targetIndex = homeCellIndex(editPage, 0)
                         picker.anyApp()
                         picker.profileSerial = null
                         sheet = "widgets"
                     }
-                    // Undo and Redo live in the top bar. A third rail button used to appear after the first change and push Add
-                    // up over the dock (seen on the Fold's cover screen).
-                    CircleControl(Icons.Rounded.Check, stringResource(R.string.done), "rail-done", controlSize) {
+                    CircleControl(Icons.Rounded.Check, stringResource(R.string.done), "rail-done", editControlSize) {
                         haptic.perform(FolioHaptic.Commit)
                         homeEdit.stop()
                     }
@@ -1676,6 +2137,7 @@ fun LauncherScreen(
                     WidgetContextMenu(placement, constraints, rows = pageRows(placement.page),
                         stackCards = model.stackCards(placement.slot), stackLabel = { widgetLabel(launcherActivity, it, widgets, swappedApps) },
                         stackRotate = state.stackRotate, onStackRotate = model::setStackRotate,
+                        onOpenEditStackModal = { editStackSlot = placement.slot; sheet = "" },
                         onAddToStack = {
                             picker.stackSlot = placement.slot; picker.slot = placement.slot
                             picker.anyApp(); sheet = "widgets"
@@ -2124,7 +2586,7 @@ fun LauncherScreen(
                 drag.source?.appId?.let(::isFolderId) != true) Surface(
                 // Keep removal in the right-side control area that is vacated during a drag.
                 // A centered target overlaps the expanded workspace's right-hand first cell.
-                Modifier.align(railBottom(state.leftHanded)).navigationBarsPadding().railEdge(state.leftHanded, 12.dp + caseFitInset).padding(bottom = FolioSpace.MEDIUM.dp)
+                Modifier.align(railBottom(state.leftHanded)).navigationBarsPadding().railEdge(state.leftHanded, railEdgeGap).padding(bottom = FolioSpace.MEDIUM.dp)
                     .width((if (expandedWorkspace) state.expanded else state.compact).dockWidth.dp).height(64.dp)
                     .dropRegion(drag, DropTarget.Remove).testTag("remove-drop-target"),
                 color = if (target == DropTarget.Remove) Color(0xFFB33B3B) else Glass.copy(alpha = .96f), shape = RoundedCornerShape(FolioRadius.PANEL.dp)) {
@@ -2230,36 +2692,6 @@ fun LauncherScreen(
         }
         appsById[overlays.panel]?.let { app ->
             AppPanel(app, onDismiss = { overlays.panel = null }, onOpen = { overlays.panel = null; onLaunchFrom(app, IconBounds.of(app.id)) })
-        }
-        appsById[overlays.menu]?.let { app ->
-            val pinned = state.layout.indexOfShortcut(app.id) != null
-            val packageName = app.packageName
-            val hasWidgets = packageName.isNotEmpty() && runCatching {
-                widgets.providersForPackage(packageName, app.user)
-            }.getOrDefault(emptyList()).isNotEmpty()
-            val openWidgetsFor: (() -> Unit)? = if (hasWidgets) {{
-                val page = lastHomePage.coerceIn(0, homePages - 1)
-                picker.targetIndex = homeCellIndex(page, 0); picker.exactTarget = false
-                picker.slot = model.nextWidgetSlot(); picker.packageName = packageName
-                picker.profileSerial = app.userSerial; overlays.menu = null; sheet = "widgets"
-            }} else null
-            // iPhone-style menu next to the icon; "Edit Home Screen" starts jiggle mode for moving.
-            AppContextMenu(app, onHome = pinned, hidden = app.id in state.hiddenApps,
-                lockedBy = focusLock?.let { lock -> lock.mode?.let { stringResource(R.string.home_editing_is_off_while_1_is_on, it.name) } ?: stringResource(R.string.home_editing_is_off_while_pages_are_hidden) },
-                onDismiss = { overlays.menu = null }, onMove = { overlays.menu = null; haptic.perform(FolioHaptic.PickedUp); homeEdit.start() },
-                onAddOrRemove = { if (app.isShortcut) model.deleteShortcut(app) else model.setPinned(app.id, !pinned); overlays.menu = null },
-                onCreateFolder = { overlays.newFolder = app.id; overlays.menu = null }, hasFolders = state.folders.any { app.id !in it.appIds },
-                onWidgets = openWidgetsFor,
-                onToggleHidden = { model.setHidden(app.id, app.id !in state.hiddenApps); overlays.menu = null },
-                onInfo = { onAppInfo(app); overlays.menu = null },
-                onRename = { overlays.rename = app.id; overlays.menu = null },
-                onEditIcon = if (app.isShortcut) null else {{ overlays.iconEditor = app.id; overlays.menu = null }},
-                onStack = if (pinned) {{ overlays.stackEditor = app.id; overlays.menu = null }} else null,
-                onRemoveApp = { overlays.removeApp = app.id; overlays.menu = null },
-                onDeleteApp = if (!app.isShortcut && canDelete(cameWithPhone(launcherActivity, app), app.isWork)) {{
-                    overlays.menu = null; deleteApp(app) }} else null,
-                iconActions = if (!FeatureGate.ICON_ACTIONS.isOpen(launcherActivity) || SafeMode.active) emptyList()
-                    else iconActionMenuRows(state.iconActions[app.id]) { ref -> ActionRunner.run(launcherActivity, ref, ActionSource.ICON) })
         }
         appsById[overlays.removeApp]?.let { app ->
             val onHome = state.layout.indexOfShortcut(app.id) != null
@@ -2391,35 +2823,6 @@ fun LauncherScreen(
                     }
                 } }, confirmButton = { TextButton(onClick = { overlays.newFolder = null }) { Text(stringResource(R.string.cancel)) } })
         }
-        overlays.folder?.let { id ->
-            state.folders.firstOrNull { it.id == id }?.let { folder ->
-                val blocked = state.widgetPlacements.flatMapTo(mutableSetOf()) { it.coveredIndices() }
-                val destinationPages = (if (expandedWorkspace) listOf(-1) else emptyList()) + (0 until homePages)
-                val homeDestinations = destinationPages.mapNotNull { destinationPage ->
-                    (0 until HOME_CELLS).map { homeCellIndex(destinationPage, it) }
-                        .firstOrNull { it !in blocked && homeCellShown(it, homeAppRows) && state.layout.slotAt(it) == null }
-                }
-                FolderPanel(folder, appsById, drag, pager.currentPage, homeDestinations,
-                    dockVacancies = state.dock.indices.filter { state.dock[it] == null },
-                    onDismiss = { overlays.folder = null }, onRename = { model.renameFolder(id, it) },
-                    color = state.folderColors[id], onColor = { model.setFolderColor(id, it) },
-                    size = if (folderEditing) state.folderSizes[id] else null, onSize = { model.setFolderSize(id, it) }, editing = folderEditing,
-                    onReorder = { appId, index -> model.moveFolderApp(id, appId, index) },
-                    onSortAlphabetically = { model.sortFolderAlphabetically(id) },
-                    onCarryStart = if (folderEditing) {{ app ->
-                        // The same pick-up as holding an app on Home: Home's own drag now has the icon, and Home goes into jiggle mode.
-                        focus.clearFocus(); keyboard?.hide(); haptic.perform(FolioHaptic.PickedUp)
-                        homeEdit.start()
-                    }} else null,
-                    onCarryFinish = { cancelled -> finishDrag(cancelled); overlays.folder = null },
-                    homeRootOnScreen = { val at = IntArray(2); homeView.getLocationOnScreen(at); androidx.compose.ui.geometry.Offset(at[0].toFloat(), at[1].toFloat()) },
-                    // A Focus that hides Home pages locks editing, so there is nothing for Add Apps to do then.
-                    onLaunch = onLaunchFrom, onAddApps = if (focusLock == null) {{ overlays.addToFolder = id }} else null,
-                    onMoveOut = { appId, destination ->
-                        if (model.removeAppFromFolder(id, appId, destination)) overlays.folder = model.folder(id)?.id
-                    })
-            } ?: LaunchedEffect(id) { overlays.folder = null }
-        }
         launcherActivity.backups.preview?.let { preview ->
             LayoutRestorePreview(preview, onRestore = {
                 launcherActivity.backups.applyImport(); sheet = ""
@@ -2471,7 +2874,247 @@ fun LauncherScreen(
                     modifier = Modifier.testTag("widget-reconfigure-cancel")) { Text(stringResource(R.string.cancel)) } })
         }
         }
-    } } }
+        }
+        }
+        overlays.folder?.let { id ->
+            state.folders.firstOrNull { it.id == id }?.let { folder ->
+                val blocked = state.widgetPlacements.flatMapTo(mutableSetOf()) { it.coveredIndices() }
+                val destinationPages = (if (expandedWorkspace) listOf(-1) else emptyList()) + (0 until homePages)
+                val homeDestinations = destinationPages.mapNotNull { destinationPage ->
+                    (0 until HOME_CELLS).map { homeCellIndex(destinationPage, it) }
+                        .firstOrNull { it !in blocked && homeCellShown(it, homeAppRows) && state.layout.slotAt(it) == null }
+                }
+                FolderPanel(folder, appsById, drag, pager.currentPage, homeDestinations,
+                    dockVacancies = state.dock.indices.filter { state.dock[it] == null },
+                    onDismiss = { overlays.folder = null }, onRename = { model.renameFolder(id, it) },
+                    color = state.folderColors[id], onColor = { model.setFolderColor(id, it) },
+                    size = if (folderEditing) state.folderSizes[id] else null, onSize = { model.setFolderSize(id, it) }, editing = folderEditing,
+                    onReorder = { appId, index -> model.moveFolderApp(id, appId, index) },
+                    onSortAlphabetically = { model.sortFolderAlphabetically(id) },
+                    onAppInfo = onAppInfo,
+                    onToggleLarge = if (focusLock == null) {{
+                        if (!model.toggleFolderLarge(id)) {
+                            IslandEvents.notice(launcherActivity, launcherActivity.getString(R.string.folder_not_enough_space))
+                        }
+                    }} else null,
+                    onCarryStart = if (folderEditing) {{ app ->
+                        // The same pick-up as holding an app on Home: Home's own drag now has the icon, and Home goes into jiggle mode.
+                        focus.clearFocus(); keyboard?.hide(); haptic.perform(FolioHaptic.PickedUp)
+                        homeEdit.start()
+                    }} else null,
+                    onCarryFinish = { cancelled -> finishDrag(cancelled); overlays.folder = null },
+                    homeRootOnScreen = { val at = IntArray(2); homeView.getLocationOnScreen(at); androidx.compose.ui.geometry.Offset(at[0].toFloat(), at[1].toFloat()) },
+                    // A Focus that hides Home pages locks editing, so there is nothing for Add Apps to do then.
+                    onLaunch = onLaunchFrom, onAddApps = if (focusLock == null) {{ overlays.addToFolder = id }} else null,
+                    onMoveOut = { appId, destination ->
+                        if (model.removeAppFromFolder(id, appId, destination)) overlays.folder = model.folder(id)?.id
+                    })
+            } ?: LaunchedEffect(id) { overlays.folder = null }
+        }
+        editStackSlot?.let { slot ->
+            val stackCards = model.stackCards(slot)
+            if (stackCards.isEmpty()) LaunchedEffect(slot) { editStackSlot = null }
+            else EditStackModal(
+                slot = slot,
+                cards = stackCards,
+                options = state.widgetStackOptions[slot] ?: SmartStackOptions(smartRotate = state.stackRotate),
+                controller = widgets,
+                onDismiss = { editStackSlot = null },
+                onAddToStack = {
+                    editStackSlot = null
+                    picker.stackSlot = slot
+                    picker.slot = slot
+                    picker.anyApp()
+                    sheet = "widgets"
+                },
+                onRemoveCard = { widgetId -> model.removeFromStack(slot, widgetId) },
+                onMoveCard = { from, to -> model.moveStackCard(slot, from, to) },
+                onOptionsChange = { opts -> model.setWidgetStackOptions(slot, opts) },
+            )
+        }
+        if (showCategoryManager) {
+            ModalBottomSheet(
+                onDismissRequest = { showCategoryManager = false },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            ) {
+                CategoryManagerSheet(
+                    apps = state.apps.filter { it.id !in state.hiddenApps },
+                    config = state.customCategories,
+                    onConfigChange = model::setCustomCategories,
+                    onDismiss = { showCategoryManager = false },
+                )
+            }
+        }
+        moveAppCategoryTarget?.let { targetApp ->
+            val currentAssignment = state.customCategories.appAssignments[targetApp.id]
+            AlertDialog(
+                onDismissRequest = { moveAppCategoryTarget = null },
+                title = { Text(stringResource(R.string.move_to_category)) },
+                text = {
+                    LazyColumn(Modifier.heightIn(max = 380.dp).testTag("move-category-picker")) {
+                        item("auto") {
+                            TextButton(
+                                onClick = {
+                                    model.setCustomCategories(CustomCategoryLogic.unassignApp(state.customCategories, targetApp.id))
+                                    moveAppCategoryTarget = null
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.automatic),
+                                    color = if (currentAssignment == null) LocalAccent.current.ink else Color.Unspecified,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+                        items(state.customCategories.customCategories, key = { it.id }) { custom ->
+                            TextButton(
+                                onClick = {
+                                    model.setCustomCategories(CustomCategoryLogic.assignApp(state.customCategories, targetApp.id, custom.id))
+                                    moveAppCategoryTarget = null
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = custom.name,
+                                    color = if (currentAssignment == custom.id) LocalAccent.current.ink else Color.Unspecified,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+                        items(LibraryCategory.entries.filter { it != LibraryCategory.SUGGESTIONS }, key = { it.name }) { cat ->
+                            val title = state.customCategories.renamedDefaults[cat.name] ?: stringResource(cat.title)
+                            TextButton(
+                                onClick = {
+                                    model.setCustomCategories(CustomCategoryLogic.assignApp(state.customCategories, targetApp.id, cat.name))
+                                    moveAppCategoryTarget = null
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = title,
+                                    color = if (currentAssignment == cat.name) LocalAccent.current.ink else Color.Unspecified,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { moveAppCategoryTarget = null }) { Text(stringResource(R.string.cancel)) }
+                },
+            )
+        }
+        // Z-LAYER 2 & 3 (SIBLING ABOVE Z-LAYER 1): Unblurred dismiss scrim + floating focused icon + Liquid Glass menu.
+        HomeAppContextMenuLayer(
+            state = state,
+            appsById = appsById,
+            widgets = widgets,
+            lastHomePage = lastHomePage,
+            homePages = homePages,
+            focusLock = focusLock,
+            overlays = overlays,
+            picker = picker,
+            model = model,
+            homeEdit = homeEdit,
+            haptic = haptic,
+            launcherActivity = launcherActivity,
+            holdController = holdController,
+            menuFastDissolve = menuFastDissolve,
+            onClearFastDissolve = { menuFastDissolve = false },
+            onOpenWidgetSheet = { sheet = "widgets" },
+            onAppInfo = onAppInfo,
+            onDeleteApp = deleteApp,
+            onMoveToCategory = { moveAppCategoryTarget = it },
+        )
+        QuickSwitcherDrawer(
+            visible = quickSwitcherOpen && state.quickSwitcherEnabled && sheet.isEmpty(),
+            leftHanded = state.leftHanded,
+            sideBarWidth = activeDockWidthDp,
+            installedApps = state.apps,
+            hiddenAppIds = state.hiddenApps,
+            onDismiss = { quickSwitcherOpen = false },
+            onLaunch = onLaunchFrom,
+            onActions = { overlays.menu = it.id },
+        )
+        folderActionId?.let { fId ->
+            state.folders.firstOrNull { it.id == fId }?.let { folderEntry ->
+                FolderQuickMenuDialog(
+                    folder = folderEntry,
+                    onDismiss = { folderActionId = null },
+                    onToggleLarge = {
+                        folderActionId = null
+                        if (!model.toggleFolderLarge(folderEntry.id)) {
+                            IslandEvents.notice(launcherActivity, launcherActivity.getString(R.string.folder_not_enough_space))
+                        }
+                    },
+                    onOpenFolder = { folderActionId = null; overlays.folder = folderEntry.id },
+                    onSortAlphabetically = { folderActionId = null; model.sortFolderAlphabetically(folderEntry.id) },
+                    onEditHome = { folderActionId = null; homeEdit.start() },
+                )
+            } ?: LaunchedEffect(fId) { folderActionId = null }
+        }
+    } }
+    }
+}
+}
+
+@Composable
+private fun FolderQuickMenuDialog(
+    folder: FolderEntry,
+    onDismiss: () -> Unit,
+    onToggleLarge: () -> Unit,
+    onOpenFolder: () -> Unit,
+    onSortAlphabetically: () -> Unit,
+    onEditHome: () -> Unit,
+) {
+    val tone = com.folioplus.fork.glass.LocalLiquidGlassTone.current
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+        com.folioplus.fork.glass.LiquidGlassSurface(
+            role = com.folioplus.fork.glass.GlassSurfaceRole.HOME_WALLPAPER_GLASS,
+            surfaceKind = com.folioplus.fork.glass.GlassSurfaceKind.CONTEXT_MENU,
+            cornerRadius = FolioRadius.GROUPED_CARD.dp,
+            screenAlignedWindowCoords = true,
+            modifier = Modifier
+                .widthIn(min = 220.dp, max = 280.dp)
+                .clip(RoundedCornerShape(FolioRadius.GROUPED_CARD.dp))
+                .testTag("folder-quick-menu"),
+        ) {
+            Column(Modifier.fillMaxWidth().padding(vertical = FolioSpace.SMALL.dp)) {
+                Text(
+                    text = folder.title,
+                    color = tone.inkColor.copy(alpha = 0.65f),
+                    fontSize = FolioType.FOOTNOTE.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = FolioSpace.MEDIUM.dp, vertical = FolioSpace.TINY.dp),
+                )
+                androidx.compose.material3.HorizontalDivider(color = tone.inkColor.copy(alpha = 0.14f))
+                val sizeLabel = stringResource(if (folder.large) R.string.folder_shrink_1x1 else R.string.folder_enlarge_2x2)
+                FolderMenuActionRow(sizeLabel, tone.inkColor, onToggleLarge, "folder-toggle-large")
+                FolderMenuActionRow(stringResource(R.string.open), tone.inkColor, onOpenFolder, "folder-open")
+                FolderMenuActionRow(stringResource(R.string.folder_sort_az), tone.inkColor, onSortAlphabetically, "folder-sort-az")
+                FolderMenuActionRow(stringResource(R.string.edit_home_screen), tone.inkColor, onEditHome, "folder-edit-home")
+            }
+        }
+    }
+}
+
+@Composable
+private fun FolderMenuActionRow(
+    label: String,
+    inkColor: Color,
+    onClick: () -> Unit,
+    tag: String,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = FolioSpace.MEDIUM.dp, vertical = FolioSpace.COMFY.dp)
+            .testTag(tag),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, color = inkColor, fontSize = FolioType.BODY.sp, fontWeight = FontWeight.Medium)
     }
 }
 
@@ -2479,6 +3122,63 @@ fun LauncherScreen(
 // register into an 8-bit slot, so optimized builds failed ART verification at launch (24 and 27 Oct 2026). It was
 // back at 253 of 256 before the pager, dock and page strip moved into their own methods; it is about 190 now.
 // tools/check-dex-registers.py fails if any Folio method crosses 256 again.
+
+@Composable
+private fun HomeDepthParallaxBackdrop(
+    host: com.folioplus.fork.glass.HomeBackdropHost,
+    systemWallpaper: Boolean,
+    backgroundMoves: Boolean,
+    reduceMotion: Boolean,
+    scrim: HomeScrim,
+    dim: Float,
+    nativePager: androidx.compose.foundation.pager.PagerState,
+    pageCount: Int,
+    depthProgress: () -> Float,
+    skipBackdropRecord: () -> Boolean = { false },
+    onSystemWallpaperLuminanceGrid: (com.folioplus.fork.glass.WallpaperLuminanceGrid?) -> Unit = {},
+) {
+    val bgRev = LauncherBackgroundCache.revision.intValue
+    val pageBucket = if (!systemWallpaper && pageCount > 1) {
+        ((nativePager.currentPage + nativePager.currentPageOffsetFraction) * 40f).toInt()
+    } else 0
+    val realFeedActive = com.folioplus.fork.glass.RealSystemWallpaperFeed(
+        systemWallpaper = systemWallpaper,
+        dim = dim,
+        pagerBucket = pageBucket,
+        host = host,
+        onLuminanceGrid = onSystemWallpaperLuminanceGrid,
+        skipRecording = skipBackdropRecord,
+    )
+    val signature = (((bgRev * 31 + if (systemWallpaper) 1 else 0) * 31 + (dim * 100f).toInt()) * 31 + scrim.hashCode()) * 31 + pageBucket
+    Box(
+        Modifier
+            .fillMaxSize()
+            .captureHomeBackdrop(host, signature = signature, skipRecording = { realFeedActive || skipBackdropRecord() })
+            .graphicsLayer {
+                if (reduceMotion) return@graphicsLayer
+                val depth = maxOf(depthProgress(), FolderOpening.progress).coerceIn(0f, 1f)
+                val zoomScale = 1f + 0.045f * depth
+                val maxTravelPx = 18.dp.toPx()
+                val multiPage = !systemWallpaper && pageCount > 1
+                val overscale = if (multiPage && size.width > 0f) 1f + (maxTravelPx * 2.2f / size.width) else 1f
+                val totalScale = zoomScale * overscale
+                scaleX = totalScale
+                scaleY = totalScale
+                if (multiPage) {
+                    val span = (pageCount - 1).coerceAtLeast(1)
+                    val fraction = ((nativePager.currentPage + nativePager.currentPageOffsetFraction) / span).coerceIn(0f, 1f)
+                    translationX = (0.5f - fraction) * (maxTravelPx * 2f)
+                }
+            },
+    ) {
+        if (!systemWallpaper) DuneWallpaper(Modifier.foldMotionWallpaper(), scrim = scrim)
+        else {
+            if (backgroundMoves) SystemWallpaperParallax(nativePager)
+            if (scrim.draws) Box(Modifier.fillMaxSize().homeScrim(scrim))
+        }
+        if (dim > 0f) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = dim)))
+    }
+}
 @Composable
 private fun BoxScope.OwnMethod(content: @Composable BoxScope.() -> Unit) = content()
 
@@ -2529,4 +3229,109 @@ internal fun DamagedLayoutDialog(newerFolio: Boolean, onRestore: () -> Unit, onN
             TextButton(onClick = onNotNow) { Text(stringResource(R.string.not_now)) }
             if (!newerFolio) TextButton(onClick = onStartFresh) { Text(stringResource(R.string.start_fresh), color = FolioColors.Red) }
         } })
+}
+
+/**
+ * Quantized GPU blur container for Z-Layer 1 (Wallpaper + Desktop + Dock + Widgets + Side Bar)
+ * during App-Hold Context Menu opening so Z-Layer 2/3 ([AppContextMenu]) stays unblurred.
+ */
+@Composable
+private fun HomeMenuBlurredLayer(
+    menuBlur: Float,
+    content: @Composable () -> Unit,
+) {
+    val density = LocalDensity.current
+    val quantizedDp = if (menuBlur <= 0.01f) 0f else ((menuBlur.coerceIn(0f, 1f) * 12f) * 2f).roundToInt() / 2f
+    val blurPx = with(density) { quantizedDp.dp.toPx() }
+    val blurEffect = remember(quantizedDp, blurPx) {
+        if (blurPx < 1f) null
+        else androidx.compose.ui.graphics.BlurEffect(blurPx, blurPx, androidx.compose.ui.graphics.TileMode.Clamp)
+    }
+    Box(
+        Modifier.fillMaxSize().graphicsLayer {
+            if (blurEffect != null) renderEffect = blurEffect
+        },
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun HomeAppContextMenuLayer(
+    state: LauncherState,
+    appsById: Map<String, AppEntry>,
+    widgets: WidgetController,
+    lastHomePage: Int,
+    homePages: Int,
+    focusLock: FocusLock?,
+    overlays: HomeOverlays,
+    picker: WidgetRequest,
+    model: LauncherModel,
+    homeEdit: HomeEditMode,
+    haptic: androidx.compose.ui.hapticfeedback.HapticFeedback,
+    launcherActivity: MainActivity,
+    holdController: HomeHoldGestureController,
+    menuFastDissolve: Boolean,
+    onClearFastDissolve: () -> Unit,
+    onOpenWidgetSheet: () -> Unit,
+    onAppInfo: (AppEntry) -> Unit,
+    onDeleteApp: (AppEntry) -> Unit,
+    onMoveToCategory: (AppEntry) -> Unit = {},
+) {
+    appsById[overlays.menu]?.let { app ->
+        val pinned = state.layout.indexOfShortcut(app.id) != null
+        val packageName = app.packageName
+        val hasWidgets = packageName.isNotEmpty() && runCatching {
+            widgets.providersForPackage(packageName, app.user)
+        }.getOrDefault(emptyList()).isNotEmpty()
+        val openWidgetsFor: (() -> Unit)? = if (hasWidgets) {{
+            val page = lastHomePage.coerceIn(0, homePages - 1)
+            picker.targetIndex = homeCellIndex(page, 0); picker.exactTarget = false
+            picker.slot = model.nextWidgetSlot(); picker.packageName = packageName
+            picker.profileSerial = app.userSerial; overlays.menu = null; onOpenWidgetSheet()
+        }} else null
+        AppContextMenu(
+            app,
+            onHome = pinned,
+            hidden = app.id in state.hiddenApps,
+            lockedBy = focusLock?.let { lock ->
+                lock.mode?.let { stringResource(R.string.home_editing_is_off_while_1_is_on, it.name) }
+                    ?: stringResource(R.string.home_editing_is_off_while_pages_are_hidden)
+            },
+            onDismiss = { onClearFastDissolve(); overlays.menu = null; holdController.settleMenuClosed() },
+            onMove = { overlays.menu = null; haptic.perform(FolioHaptic.PickedUp); homeEdit.start() },
+            onAddOrRemove = { if (app.isShortcut) model.deleteShortcut(app) else model.setPinned(app.id, !pinned); overlays.menu = null },
+            onCreateFolder = { overlays.newFolder = app.id; overlays.menu = null },
+            hasFolders = state.folders.any { app.id !in it.appIds },
+            onWidgets = openWidgetsFor,
+            onToggleHidden = { model.setHidden(app.id, app.id !in state.hiddenApps); overlays.menu = null },
+            onInfo = { onAppInfo(app); overlays.menu = null },
+            onRename = { overlays.rename = app.id; overlays.menu = null },
+            onEditIcon = if (app.isShortcut) null else {{ overlays.iconEditor = app.id; overlays.menu = null }},
+            onStack = if (pinned) {{ overlays.stackEditor = app.id; overlays.menu = null }} else null,
+            onMoveToCategory = { onMoveToCategory(app); overlays.menu = null },
+            onRemoveApp = { overlays.removeApp = app.id; overlays.menu = null },
+            onDeleteApp = if (!app.isShortcut && canDelete(cameWithPhone(launcherActivity, app), app.isWork)) {{
+                overlays.menu = null; onDeleteApp(app)
+            }} else null,
+            iconActions = if (!FeatureGate.ICON_ACTIONS.isOpen(launcherActivity) || SafeMode.active) emptyList()
+            else iconActionMenuRows(state.iconActions[app.id]) { ref -> ActionRunner.run(launcherActivity, ref, ActionSource.ICON) },
+            fastDissolve = menuFastDissolve,
+        )
+    }
+}
+
+/**
+ * Vertical offset for bottom page controls (`+` / page dots / Search pill) during Edit Mode.
+ * When edit controls live on the bottom-right rail, returns 0f so bottom controls experience 0.0 px shift.
+ */
+internal fun computeControlsDropDp(
+    editActive: Boolean,
+    controlShelf: Boolean,
+    editControlsOnRail: Boolean,
+    expanded: Boolean,
+): Float = when {
+    !editActive || controlShelf || editControlsOnRail -> 0f
+    expanded -> JIGGLE_BAR_CONTROLS_DROP.value
+    else -> JIGGLE_BAR_CONTROLS_DROP_FOLDED.value
 }

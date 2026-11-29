@@ -83,15 +83,16 @@ internal fun UpNextCard(onClick: () -> Unit) {
     fun time(millis: Long) = Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).let { t ->
         (if (t.toLocalDate() != today) t.format(DateTimeFormatter.ofPattern("EEE ")) else "") + t.format(DateTimeFormatter.ofPattern(if (is24) "HH:mm" else "h:mm a"))
     }
+    val opticalShadow = homeGlassTextShadow()
     GlassCard(onClick = onClick) {
         Column {
             Text(today.format(DateTimeFormatter.ofPattern("EEEE")).uppercase(), color = FolioColors.Red, fontSize = FolioType.CAPTION.sp, fontWeight = FontWeight.Bold, letterSpacing = .6.sp)
-            Text(today.dayOfMonth.toString(), color = ink.primary, fontSize = 30.sp, fontWeight = FontWeight.SemiBold, lineHeight = 32.sp)
+            Text(today.dayOfMonth.toString(), color = ink.primary, fontSize = 30.sp, fontWeight = FontWeight.SemiBold, lineHeight = 32.sp, style = androidx.compose.ui.text.TextStyle(shadow = opticalShadow))
         }
         when {
             !allowed -> Column(Modifier.clip(RoundedCornerShape(FolioRadius.CONTROL.dp)).clickable { ask.launch(Manifest.permission.READ_CALENDAR) }) {
                 Icon(Icons.Rounded.CalendarToday, null, tint = ink.secondary, modifier = Modifier.size(18.dp))
-                Text(stringResource(R.string.show_up_next), color = ink.primary, fontSize = FolioType.FOOTNOTE.sp, fontWeight = FontWeight.SemiBold)
+                Text(stringResource(R.string.show_up_next), color = ink.primary, fontSize = FolioType.FOOTNOTE.sp, fontWeight = FontWeight.SemiBold, style = androidx.compose.ui.text.TextStyle(shadow = opticalShadow))
                 Text(stringResource(R.string.allow_calendar_access), color = LocalAccent.current.ink, fontSize = FolioType.GROUP_LABEL.sp)
             }
             events.isNotEmpty() -> Column(verticalArrangement = Arrangement.spacedBy(FolioSpace.SNUG.dp)) {
@@ -100,8 +101,8 @@ internal fun UpNextCard(onClick: () -> Unit) {
                         Box(Modifier.width(3.dp).height(30.dp).clip(RoundedCornerShape(2.dp)).background(e.color?.let { Color(it) } ?: LocalAccent.current.fill))
                         Spacer(Modifier.width(6.dp))
                         Column {
-                            Text(e.title, color = ink.primary, fontSize = FolioType.FOOTNOTE.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(if (e.allDay) stringResource(R.string.all_day) else time(e.begin), color = ink.secondary, fontSize = FolioType.GROUP_LABEL.sp, maxLines = 1)
+                            Text(e.title, color = ink.primary, fontSize = FolioType.FOOTNOTE.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, style = androidx.compose.ui.text.TextStyle(shadow = opticalShadow))
+                            Text(if (e.allDay) stringResource(R.string.all_day) else time(e.begin), color = ink.secondary, fontSize = FolioType.GROUP_LABEL.sp, maxLines = 1, style = androidx.compose.ui.text.TextStyle(shadow = opticalShadow))
                         }
                     }
                 }
@@ -109,9 +110,9 @@ internal fun UpNextCard(onClick: () -> Unit) {
             alarm != null -> Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Rounded.Alarm, null, tint = FolioColors.Orange, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
-                Text(time(alarm), color = ink.primary, fontSize = FolioType.FOOTNOTE.sp, fontWeight = FontWeight.SemiBold)
+                Text(time(alarm), color = ink.primary, fontSize = FolioType.FOOTNOTE.sp, fontWeight = FontWeight.SemiBold, style = androidx.compose.ui.text.TextStyle(shadow = opticalShadow))
             }
-            else -> Text(stringResource(R.string.no_more_events_today), color = ink.secondary, fontSize = FolioType.FOOTNOTE.sp)
+            else -> Text(stringResource(R.string.no_more_events_today), color = ink.secondary, fontSize = FolioType.FOOTNOTE.sp, style = androidx.compose.ui.text.TextStyle(shadow = opticalShadow))
         }
     }
 }

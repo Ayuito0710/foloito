@@ -24,7 +24,7 @@ import androidx.lifecycle.LifecycleEventObserver
 internal enum class DisplayAid(val heading: String, val note: String, val key: String, val global: Boolean, val onValue: Int = 1, val viaAndroid: Boolean = false) {
     SHOW_TAPS("Show taps", "A dot where each touch lands, so a screenshot shows what was pressed.", "show_touches", false, viaAndroid = true), // english-only
     POINTER_LOCATION("Pointer location", "A bar of touch numbers along the top edge.", "pointer_location", false, viaAndroid = true), // english-only
-    KEEP_ACTIVITIES("Don't keep activities", "Android destroys Folio each time you leave it, to test coming back after a fold.", "always_finish_activities", true, viaAndroid = true), // english-only
+    KEEP_ACTIVITIES("Don't keep activities", "Android destroys Duolio each time you leave it, to test coming back after a fold.", "always_finish_activities", true, viaAndroid = true), // english-only
     STAY_AWAKE("Stay awake while charging", "The screen stays lit while the phone is plugged in or on a charger. Turn it off when you finish.", "stay_on_while_plugged_in", true, onValue = 7), // english-only
     FORCE_RESIZABLE("Force activities to be resizable", "Apps that refuse to resize follow a fold or flip window. Android may need a restart before it takes effect.", "force_resizable_activities", true), // english-only
 }

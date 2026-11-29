@@ -53,7 +53,7 @@ class FolioRecognitionService : RecognitionService() {
  * assistant session can read it without loading Folio's whole state.
  */
 internal enum class SideKeyHold(val label: String, val action: String?, val packageName: String?) {
-    PICKER("Folio Picker", null, null),
+    PICKER("Duolio Picker", null, null),
     GOOGLE("Talk to Google", "android.intent.action.VOICE_ASSIST", "com.google.android.googlequicksearchbox"),
     /** Type a search that opens Google's Web results (no AI Overview). Always available. */
     SEARCH_NO_AI("Search Google Without AI", null, null),

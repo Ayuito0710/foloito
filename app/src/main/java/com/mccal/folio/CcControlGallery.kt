@@ -64,12 +64,12 @@ internal data class CcGalleryItem(val id: String, val label: String, val icon: I
 
 /** The sections the gallery lists controls under (as iOS's Add a Control), in the order shown. */
 internal enum class CcGalleryGroup(@androidx.annotation.StringRes val label: Int, val ids: Set<String>) {
-    CONNECTIVITY(R.string.cc_group_connectivity, setOf("HOTSPOT", "CAST", "VPN", "LOCATION")),
-    DISPLAY(R.string.cc_group_display, setOf("DISPLAY", "ROTATION", "DND", "BATTERY_SAVER", "SOUND_MODE", "SCREEN_TIMEOUT", "NIGHT_LIGHT")),
-    TOOLS(R.string.cc_group_tools, setOf("FLASHLIGHT", "CAMERA", "TIMER", "ALARM", "CALCULATOR", "SCREENSHOT", "RECORDER", "NOTES")),
+    CONNECTIVITY(R.string.cc_group_connectivity, setOf("HOTSPOT", "CAST", "VPN", "LOCATION", "NFC", "PRIVATE_DNS", "FIVE_G_LTE")), // [FOLIO+]
+    DISPLAY(R.string.cc_group_display, setOf("DISPLAY", "ROTATION", "DND", "BATTERY_SAVER", "SOUND_MODE", "SCREEN_TIMEOUT", "NIGHT_LIGHT", "DARK_MODE", "CAFFEINE", "REFRESH_RATE")),
+    TOOLS(R.string.cc_group_tools, setOf("FLASHLIGHT", "CAMERA", "TIMER", "ALARM", "CALCULATOR", "SCREENSHOT", "RECORDER", "NOTES", "SCREEN_RECORD", "AI_ASK")),
     SECURITY(R.string.cc_group_security, setOf("WALLET", "LOCK")),
     ACCESSIBILITY(R.string.cc_group_accessibility, setOf("ACCESSIBILITY")),
-    SYSTEM(R.string.cc_group_system, setOf("SETTINGS", "SYSTEM"));
+    SYSTEM(R.string.cc_group_system, setOf("SETTINGS", "SYSTEM", "WIRELESS_ADB", "POWER_MENU"));
 }
 
 /** The section a control belongs to; null for one that is in none (it is listed last, under "Controls"). */

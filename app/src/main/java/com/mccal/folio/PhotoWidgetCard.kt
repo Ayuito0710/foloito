@@ -1,5 +1,7 @@
 package com.mccal.folio
 
+import com.folioplus.fork.glass.GlassSurfaceRole
+import com.folioplus.fork.glass.LiquidGlassSurface
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import android.content.Context
 import android.content.Intent
@@ -207,10 +209,27 @@ internal fun PhotoWidgetCard(onEdit: () -> Unit) {
     val shape = RoundedCornerShape(FolioRadius.PANEL.dp)
     if (count == 0) {
         // Empty (or every grant lost, as after a restore on another phone): an Add photos card, never a blank one.
-        Column(Modifier.fillMaxSize().clip(shape).background(FolioGlass.module).clickable(onClick = pick).padding(14.dp),
-            verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(Icons.Rounded.AddPhotoAlternate, null, tint = Color.White, modifier = Modifier.size(28.dp))
-            Text(stringResource(R.string.add_photos), color = Color.White, fontSize = FolioType.SUBHEAD.sp, maxLines = 2)
+        LiquidGlassSurface(
+            role = GlassSurfaceRole.HOME_WALLPAPER_GLASS,
+            surfaceKind = com.folioplus.fork.glass.GlassSurfaceKind.HOME_WIDGET,
+            cornerRadius = FolioRadius.PANEL.dp,
+            enabled = com.folioplus.fork.core.ForkFeatureFlags.SIDEBAR_CONTINUOUS_SCROLL_AND_CAPSULE,
+            modifier = Modifier.fillMaxSize()
+                .then(
+                    if (com.folioplus.fork.core.ForkFeatureFlags.SIDEBAR_CONTINUOUS_SCROLL_AND_CAPSULE) Modifier
+                    else Modifier.background(FolioGlass.module, shape)
+                )
+                .clip(shape)
+                .clickable(onClick = pick),
+        ) {
+            Column(
+                Modifier.fillMaxSize().padding(14.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Icon(Icons.Rounded.AddPhotoAlternate, null, tint = Color.White, modifier = Modifier.size(28.dp))
+                Text(stringResource(R.string.add_photos), color = Color.White, fontSize = FolioType.SUBHEAD.sp, maxLines = 2)
+            }
         }
         return
     }

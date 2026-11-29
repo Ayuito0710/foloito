@@ -85,11 +85,31 @@ private fun spokenName(app: AppEntry): String = if (app.kind == ProfileKind.CLON
 
 /** iOS App Library tile: three big icons and a mini cluster that opens the whole category. */
 @Composable
-internal fun CategoryCard(title: String, apps: List<AppEntry>, modifier: Modifier, labelColor: Color = Color.White, onLaunch: (AppEntry) -> Unit, onOpen: () -> Unit) {
+internal fun CategoryCard(
+    title: String,
+    apps: List<AppEntry>,
+    modifier: Modifier,
+    labelColor: Color = Color.White,
+    onLaunch: (AppEntry) -> Unit,
+    onLongPress: (() -> Unit)? = null,
+    onOpen: () -> Unit,
+) {
     val showAllText = stringResource(R.string.show_all_apps_in, apps.size, title)
+    val glassTone = com.folioplus.fork.glass.LocalLiquidGlassTone.current
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(FolioRadius.PANEL.dp)).background(FolioGlass.card)
-            .border(FolioGlass.edge, RoundedCornerShape(FolioRadius.PANEL.dp)).padding(FolioSpace.MEDIUM.dp)) {
+        DuolioGlassContainer(
+            surface = DuolioGlassSurface.FLOATING_PILL,
+            cornerRadius = FolioRadius.PANEL.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .then(
+                    if (onLongPress != null) Modifier.combinedClickable(onClick = onOpen, onLongClick = onLongPress)
+                    else Modifier.clickable(onClick = onOpen)
+                ),
+            contentPadding = PaddingValues(FolioSpace.MEDIUM.dp),
+        ) {
+            BoxWithConstraints(Modifier.fillMaxSize()) {
             val gap = 10.dp
             val cell = ((maxWidth - gap) / 2).coerceAtLeast(0.dp)  // a card measured very narrow mid-resize must not give a negative corner (crash on a window-size change)
             val big = if (apps.size > 4) apps.take(3) else apps.take(4)
@@ -102,6 +122,8 @@ internal fun CategoryCard(title: String, apps: List<AppEntry>, modifier: Modifie
                             index < big.size -> AppIcon(big[index], spokenName(big[index]), Modifier.size(cell)
                                 .clickable { onLaunch(big[index]) }, shape = RoundedCornerShape(cell * .24f))
                             index == 3 && rest.isNotEmpty() -> Box(Modifier.size(cell).clip(RoundedCornerShape(cell * .24f))
+                                .background(glassTone.inkColor.copy(alpha = 0.08f))
+                                .padding(FolioSpace.TINY.dp)
                                 .clickable(onClick = onOpen).semantics { contentDescription = showAllText }) {
                                 val mini = ((cell - 4.dp) / 2).coerceAtLeast(0.dp)
                                 Column(verticalArrangement = Arrangement.spacedBy(FolioSpace.TINY.dp)) {
@@ -117,6 +139,7 @@ internal fun CategoryCard(title: String, apps: List<AppEntry>, modifier: Modifie
                     }
                 }
             }
+            }
         }
         // iOS sets a category's title on two lines ("Productivity & Finan..." was cut at one, 27 Oct sweep F08); two 12 sp lines still fit the 48 dp target.
         Text(title, color = labelColor, fontSize = FolioType.GROUP_LABEL.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis,
@@ -129,16 +152,15 @@ internal fun CategoryCard(title: String, apps: List<AppEntry>, modifier: Modifie
 /** An App Library category opened like an iOS folder: big title and a rounded glass card of every app, over a dimmed background. */
 @Composable
 internal fun CategoryFolder(title: String, apps: List<AppEntry>, onDismiss: () -> Unit, onLaunch: (AppEntry) -> Unit, onActions: (AppEntry) -> Unit) {
-    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss,
-        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        val solidGlass = LocalSolidGlass.current
-        val appear = rememberEntrance(FolioMotion.pick(old = .82f to 600f, new = FolioMotion.Menu), scenario = PerfScenario.MENU)
-        val fade = rememberReducedFade()
-        // FolioDialogWindow(dim = 0f, blurRadiusDp = 24) used to blur behind this window, which does nothing where Android has window blur off
-        // (battery saver, some emulators). Home's own blur works everywhere and follows Settings, and fades in with this folder (FolderBlur);
-        // Reduce Transparency gets the stronger dim and no blur.
-        FolioDialogWindow(dim = 0f)
-        RegisterFolderBlur { FolderBackdrop.blurLevel(appear.value * fade.value, solidGlass) }
+    OverlayBackHandler(open = true, onClose = onDismiss)
+    val solidGlass = LocalSolidGlass.current
+    val appear = rememberEntrance(FolioMotion.pick(old = .82f to 600f, new = FolioMotion.Menu), scenario = PerfScenario.MENU)
+    val fade = rememberReducedFade()
+    val gConfig = LocalDuolioGlassConfig.current
+    val gDark = com.folioplus.fork.glass.LiquidGlassToneRegistry.isDarkActive(gConfig.toneMode, androidx.compose.foundation.isSystemInDarkTheme())
+    val adaptiveInk = DuolioGlassWcagContrast.adaptiveInk(gConfig.overLight, gDark)
+    // Crystal-clear unblurred background behind open Category Folder so sharp live content bends cleanly through Prismal Liquid Glass (#Step 8).
+    Box(Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize().graphicsLayer { alpha = appear.value * fade.value }.background(FolderBackdrop.scrim(solidGlass)).clickable(androidx.compose.runtime.remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, null, onClick = onDismiss)
             .testTag("category-folder-scrim"))
         FoldAvoidingBox(Modifier.windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.safeDrawing).padding(FolioSpace.XXL.dp)) {
@@ -151,28 +173,33 @@ internal fun CategoryFolder(title: String, apps: List<AppEntry>, onDismiss: () -
                     alpha = appear.value * fade.value; scaleX = .9f + .1f * appear.value; scaleY = scaleX
                 }) {
                     Text(title, color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = androidx.compose.ui.text.TextStyle(shadow = androidx.compose.ui.graphics.Shadow(Color.Black.copy(alpha = 0.42f), androidx.compose.ui.geometry.Offset(0f, 2f), 8f)),
                         modifier = Modifier.padding(start = FolioSpace.SMALL.dp, bottom = FolioSpace.MEDIUM.dp))
                     // Lazy, so a category with dozens of apps only builds the rows on screen as it opens.
                     val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
-                    androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
-                        androidx.compose.foundation.lazy.grid.GridCells.Fixed(columns),
-                        Modifier.fillMaxWidth().heightIn(max = availableHeight - 64.dp).clip(RoundedCornerShape(36.dp))
-                            .background(FolioColors.SheetSurface.copy(alpha = .96f)).border(FolioGlass.edge, RoundedCornerShape(36.dp))
-                            .pointerInput(Unit) { detectTapGestures() }
-                            .edgeFade(gridState).testTag("category-folder"),
-                        state = gridState, contentPadding = androidx.compose.foundation.layout.PaddingValues(20.dp),
-                        verticalArrangement = Arrangement.spacedBy(FolioSpace.COMFY.dp)) {
-                        items(apps.size, key = { apps[it].id }) { index ->
-                            val app = apps[index]
-                            Column(Modifier.clip(RoundedCornerShape(FolioRadius.CARD.dp))
-                                .combinedClickable(onLongClick = { onActions(app) }) { onLaunch(app) }.padding(vertical = FolioSpace.TINY.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally) {
-                                AppIcon(app, null, Modifier.size(54.dp), shape = RoundedCornerShape(13.dp))
-                                Text(app.label, color = Color.White, fontSize = FolioType.CAPTION.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(top = FolioSpace.TINY.dp, start = FolioSpace.HAIR.dp, end = FolioSpace.HAIR.dp))
-                                // A clone sits beside its original with the same name, as in the A to Z list.
-                                if (app.kind == ProfileKind.CLONE && app.iconFrom == null) Text(profileName(app), color = Color.White.copy(alpha = .6f), style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
-                                    maxLines = 1, modifier = Modifier.testTag("category-profile-${app.id}"))
+                    DuolioGlassContainer(
+                        surface = DuolioGlassSurface.OPEN_FOLDER_CARD,
+                        cornerRadius = FolioRadius.OPEN_FOLDER.dp,
+                        modifier = Modifier.fillMaxWidth().heightIn(max = availableHeight - 64.dp),
+                    ) {
+                        androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
+                            androidx.compose.foundation.lazy.grid.GridCells.Fixed(columns),
+                            Modifier.fillMaxWidth().pointerInput(Unit) { detectTapGestures() }
+                                .edgeFade(gridState).testTag("category-folder"),
+                            state = gridState, contentPadding = androidx.compose.foundation.layout.PaddingValues(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(FolioSpace.COMFY.dp)) {
+                            items(apps.size, key = { apps[it].id }) { index ->
+                                val app = apps[index]
+                                Column(Modifier.clip(RoundedCornerShape(FolioRadius.CARD.dp))
+                                    .combinedClickable(onLongClick = { onActions(app) }) { onLaunch(app) }.padding(vertical = FolioSpace.TINY.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally) {
+                                    AppIcon(app, null, Modifier.size(54.dp), shape = RoundedCornerShape(13.dp))
+                                    Text(app.label, color = adaptiveInk, fontSize = FolioType.CAPTION.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(top = FolioSpace.TINY.dp, start = FolioSpace.HAIR.dp, end = FolioSpace.HAIR.dp))
+                                    // A clone sits beside its original with the same name, as in the A to Z list.
+                                    if (app.kind == ProfileKind.CLONE && app.iconFrom == null) Text(profileName(app), color = adaptiveInk.copy(alpha = .65f), style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
+                                        maxLines = 1, modifier = Modifier.testTag("category-profile-${app.id}"))
+                                }
                             }
                         }
                     }

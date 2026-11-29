@@ -126,9 +126,14 @@ internal object SoftwareUpdate {
     private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
     private val busy = java.util.concurrent.atomic.AtomicBoolean(false)
 
-    fun startCheck(context: Context) = launchExclusive { check(context.applicationContext) }
-    fun startInstall(context: Context, release: Release) = launchExclusive { downloadAndInstall(context.applicationContext, release) }
+    fun startCheck(context: Context) { // [FOLIO+]
+        if (!com.folioplus.fork.core.ForkConfig.DISABLE_UPSTREAM_SELF_UPDATE) launchExclusive { check(context.applicationContext) }
+    }
+    fun startInstall(context: Context, release: Release) { // [FOLIO+]
+        if (!com.folioplus.fork.core.ForkConfig.DISABLE_UPSTREAM_SELF_UPDATE) launchExclusive { downloadAndInstall(context.applicationContext, release) }
+    }
     fun startCheckIfDue(context: Context) {
+        if (com.folioplus.fork.core.ForkConfig.DISABLE_UPSTREAM_SELF_UPDATE) return // [FOLIO+]
         // The supporter reminder is local and cheap, and Manual mode has no daily job, so it also runs when Folio opens.
         val app = context.applicationContext
         // Renewal first, so a member whose next code is already waiting is never told their access is ending.
@@ -144,7 +149,10 @@ internal object SoftwareUpdate {
         scope.launch { try { block() } finally { busy.set(false) } }
     }
 
-    fun supported(context: Context) = context.packageName == FOLIO_CLASSES
+    fun supported(context: Context) =
+        !com.folioplus.fork.core.ForkConfig.DISABLE_UPSTREAM_SELF_UPDATE &&
+            !context.packageName.startsWith("com.duolio") &&
+            context.packageName == FOLIO_CLASSES // [FOLIO+]
 
     /**
      * The chosen mode. Earlier versions stored separate switches; a choice made there carries over. Where there was
@@ -305,7 +313,8 @@ internal object SoftwareUpdate {
         Supporter.storedText(context)?.takeIf { Supporter.has(context, BetaCodes.SCOPE_BETA) }
 
     /** Whether this phone can get betas from the broker at all: there is one, and a code it will accept. */
-    fun betaSourceReady(context: Context): Boolean = betaSource(BETA_BROKER, brokerCode(context)) != null
+    fun betaSourceReady(context: Context): Boolean =
+        !com.folioplus.fork.core.ForkConfig.DISABLE_UPSTREAM_SELF_UPDATE && betaSource(BETA_BROKER, brokerCode(context)) != null // [FOLIO+]
 
     /**
      * The code to send with a download, or null. The broker's download links check the code again ("a ticket passed
@@ -365,6 +374,7 @@ internal object SoftwareUpdate {
     internal fun idleInstallable(release: Release) = !release.rollback
 
     fun startRollbackList(context: Context) {
+        if (com.folioplus.fork.core.ForkConfig.DISABLE_UPSTREAM_SELF_UPDATE) return // [FOLIO+]
         val app = context.applicationContext
         scope.launch {
             rollbackLookupFailed.value = false
@@ -417,6 +427,7 @@ internal object SoftwareUpdate {
 
     /** Run by the daily job, off the main thread. */
     internal suspend fun backgroundCheck(context: Context) {
+        if (com.folioplus.fork.core.ForkConfig.DISABLE_UPSTREAM_SELF_UPDATE) return // [FOLIO+]
         // The supporter reminder rides on the daily job; it reads local state only and never touches the network.
         runCatching { SupporterReminder.check(context) }
         if (busy.compareAndSet(false, true)) try { checkIfDue(context) } finally { busy.set(false) }
@@ -561,6 +572,7 @@ internal object SoftwareUpdate {
      * Null when no beta is newer than this phone's version, or when either place can't be reached.
      */
     suspend fun betaTeaser(context: Context): BetaTeaser? = withContext(Dispatchers.IO) {
+        if (com.folioplus.fork.core.ForkConfig.DISABLE_UPSTREAM_SELF_UPDATE) return@withContext null // [FOLIO+]
         runCatching {
             val tags = org.json.JSONArray(get("https://api.github.com/repos/McCal-Codes/folio/tags?per_page=30"))
             val newest = (0 until tags.length()).map { tags.getJSONObject(it).getString("name").removePrefix("v") }

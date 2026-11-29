@@ -87,7 +87,7 @@
         <property android:name="android.window.PROPERTY_ACTIVITY_EMBEDDING_ALLOW_SYSTEM_OVERRIDE" android:value="false" />
         <activity android:name=".DiscoverActivity" android:exported="false"
             android:theme="@style/Theme.Duo.Discover"
-            android:taskAffinity="com.mccal.folio.discover" android:excludeFromRecents="true"
+            android:taskAffinity="${applicationId}.discover" android:excludeFromRecents="true"
             android:resizeableActivity="true" />
         <activity android:name=".DiscoverFeedActivity" android:theme="@style/Theme.Duo.Discover" android:exported="false" android:resizeableActivity="true" />
         <activity android:name=".LiveDiscoverActivity" android:theme="@style/Theme.Duo.LiveDiscover"
@@ -99,7 +99,7 @@
         </service>
         <activity android:name=".AssistPickerActivity" android:exported="true"
             android:theme="@style/Theme.Folio.FoldBridge" android:excludeFromRecents="true"
-            android:taskAffinity="com.mccal.folio.assist" android:launchMode="singleTask"
+            android:taskAffinity="${applicationId}.assist" android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.ASSIST" />
@@ -109,12 +109,12 @@
         <!-- The shade as an app a phone's own button or gesture action can open: see ShadeShortcutActivity. -->
         <activity android:name=".ShadeReplyActivity" android:exported="false"
             android:theme="@style/Theme.Folio.FoldBridge" android:excludeFromRecents="true" android:noHistory="true"
-            android:taskAffinity="com.mccal.folio.reply" android:launchMode="singleTask"
+            android:taskAffinity="${applicationId}.reply" android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize|stateVisible" />
         <activity android:name=".ShadeShortcutNotifications" android:exported="true"
             android:label="@string/shade_shortcut_notifications" android:icon="@mipmap/ic_launcher"
             android:theme="@style/Theme.Folio.FoldBridge" android:excludeFromRecents="true" android:noHistory="true"
-            android:taskAffinity="com.mccal.folio.shade" android:launchMode="singleInstance">
+            android:taskAffinity="${applicationId}.shade" android:launchMode="singleInstance">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -123,7 +123,7 @@
         <activity android:name=".ShadeShortcutQuickSettings" android:exported="true"
             android:label="@string/shade_shortcut_quick_settings" android:icon="@mipmap/ic_launcher"
             android:theme="@style/Theme.Folio.FoldBridge" android:excludeFromRecents="true" android:noHistory="true"
-            android:taskAffinity="com.mccal.folio.shade" android:launchMode="singleInstance">
+            android:taskAffinity="${applicationId}.shade" android:launchMode="singleInstance">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -131,7 +131,7 @@
         </activity>
         <activity android:name=".FoldBridgeActivity" android:exported="false"
             android:theme="@style/Theme.Folio.FoldBridge"
-            android:taskAffinity="com.mccal.folio.foldbridge" android:excludeFromRecents="true"
+            android:taskAffinity="${applicationId}.foldbridge" android:excludeFromRecents="true"
             android:noHistory="true" android:resizeableActivity="true"
             android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|density" />
         <service android:name=".IslandListenerService" android:label="@string/label_island_listener"
@@ -183,8 +183,8 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="folio" android:host="package" />
-                <data android:scheme="folio" android:host="source" />
+                <data android:scheme="duolio" android:host="package" />
+                <data android:scheme="duolio" android:host="source" />
             </intent-filter>
             <!-- Settings › Apps › Default apps › Home app (gear) and App info › Additional settings open Folio's settings. -->
             <intent-filter>
@@ -237,7 +237,7 @@
         <!-- Share a theme file to Folio: it's validated here, then Home asks before applying it. SEND only, so Folio
              doesn't show up under "Open with" for every JSON file. -->
         <activity android:name=".ThemeImportActivity" android:exported="true" android:excludeFromRecents="true"
-            android:theme="@style/Theme.Folio.FoldBridge" android:taskAffinity="com.mccal.folio.theme" android:noHistory="true"
+            android:theme="@style/Theme.Folio.FoldBridge" android:taskAffinity="${applicationId}.theme" android:noHistory="true"
             android:label="@string/label_theme_import">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
@@ -248,7 +248,7 @@
         <!-- Share a photo to Folio to try it as Home's background. SEND only, so Folio does not show up under "Open with"
              for every picture; Home shows the preview and nothing changes until Set. -->
         <activity android:name=".WallpaperShareActivity" android:exported="true" android:excludeFromRecents="true"
-            android:theme="@style/Theme.Folio.FoldBridge" android:taskAffinity="com.mccal.folio.wallpaper" android:noHistory="true"
+            android:theme="@style/Theme.Folio.FoldBridge" android:taskAffinity="${applicationId}.wallpaper" android:noHistory="true"
             android:label="@string/label_wallpaper_import">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
@@ -258,7 +258,7 @@
         </activity>
         <!-- A .foliopkg file opened or shared with Folio. It's unsigned, so the Market says so before anything runs. -->
         <activity android:name=".PackageImportActivity" android:exported="true" android:excludeFromRecents="true"
-            android:theme="@style/Theme.Folio.FoldBridge" android:taskAffinity="com.mccal.folio.package"
+            android:theme="@style/Theme.Folio.FoldBridge" android:taskAffinity="${applicationId}.package"
             android:noHistory="true" android:label="@string/label_package_import">
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -276,19 +276,19 @@
             android:permission="android.permission.BIND_JOB_SERVICE" />
         <!-- folio://redeem?c=… (and the older folio://early?c=…) from a supporter email: the code is checked on the phone, so a bad link is simply refused. -->
         <activity android:name=".RedeemActivity" android:exported="true" android:excludeFromRecents="true"
-            android:theme="@style/Theme.Folio.FoldBridge" android:taskAffinity="com.mccal.folio.redeem" android:noHistory="true"
+            android:theme="@style/Theme.Folio.FoldBridge" android:taskAffinity="${applicationId}.redeem" android:noHistory="true"
             android:label="@string/label_redeem">
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="folio" android:host="redeem" />
-                <data android:scheme="folio" android:host="early" />
+                <data android:scheme="duolio" android:host="redeem" />
+                <data android:scheme="duolio" android:host="early" />
             </intent-filter>
         </activity>
         <!-- "Add to Home Screen" for widgets an app asks to pin (only delivered to the default Home app). -->
         <activity android:name=".PinWidgetActivity" android:exported="true" android:excludeFromRecents="true"
-            android:theme="@style/Theme.Folio.FoldBridge" android:taskAffinity="com.mccal.folio.pin" android:noHistory="true">
+            android:theme="@style/Theme.Folio.FoldBridge" android:taskAffinity="${applicationId}.pin" android:noHistory="true">
             <intent-filter>
                 <action android:name="android.content.pm.action.CONFIRM_PIN_APPWIDGET" />
                 <action android:name="android.content.pm.action.CONFIRM_PIN_SHORTCUT" />

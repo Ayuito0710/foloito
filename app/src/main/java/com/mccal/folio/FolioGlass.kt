@@ -1,5 +1,10 @@
 package com.mccal.folio
 
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
@@ -31,8 +36,36 @@ internal object FolioGlass {
     val frostedTile = Color.Black.copy(alpha = .38f)
     /** Hairline edge that separates glass from glass. */
     val edge = BorderStroke(1.dp, Color.White.copy(alpha = .08f))
+    /** Clean dark translucent glass for overlay panels/cards (never samples wallpaper directly). */
+    val overlaySurface = FolioColors.FrostBase.copy(alpha = .42f)
+    /** Outer contrast rim base color for bright/pastel backdrop separation (#Step 3 Adjustment). */
+    val outerContrastRim = Color.Black
+    /** Top specular directional bevel highlight base color (#Step 3 Adjustment). */
+    val specularTop = Color.White
+    /** Top trigger zone translucent preview colors & corner-cap shade. */
+    val triggerPreviewLeft = FolioColors.Blue.copy(alpha = .34f)
+    val triggerPreviewRight = FolioColors.Indigo.copy(alpha = .36f)
+    val triggerPreviewCornerCap = Color.Black.copy(alpha = .32f)
+    /** High-contrast DND Status Capsule micro-tile tokens (>= 6:1 ink-to-fill contrast). */
+    val statusDndFill = FolioColors.Indigo.copy(alpha = .38f)
+    val statusDndRim = FolioColors.IndigoLight.copy(alpha = .45f)
+    val statusDndInk = FolioColors.IndigoInkOnDark.copy(alpha = .98f)
     /** Secondary text on glass. */
     val secondary = FolioColors.SecondaryLabel
+    /** Ground contact shadow base behind floating Clear/Tinted optical slabs. */
+    val groundShadow = Color.Black
+
+    /** Tight optical ambient text shadow for Clear/Low-Tint glass cards so white ink stays crisp over pastel sky/hair. */
+    fun ambientTextShadow(tintAmount: Float, darkInk: Boolean, density: Float): androidx.compose.ui.graphics.Shadow? {
+        if (darkInk || tintAmount >= 0.45f) return null
+        val t = (tintAmount / 0.45f).coerceIn(0f, 1f)
+        val alpha = 0.46f + (0.18f - 0.46f) * t
+        return androidx.compose.ui.graphics.Shadow(
+            color = Color.Black.copy(alpha = alpha),
+            offset = androidx.compose.ui.geometry.Offset(0f, 1f * density),
+            blurRadius = 6f * density,
+        )
+    }
 }
 
 /**
@@ -42,19 +75,15 @@ internal object FolioGlass {
  * menu uses (a [LauncherSheets] entry); Reduce Transparency, and a missing window blur, get the stronger dim and a solid card.
  */
 internal object FolderBackdrop {
-    /** Dim behind an open folder. */
-    const val SCRIM = .55f
-    /** Dim when there is no blur to help: Reduce Transparency, or the system has window blur off. */
-    const val SCRIM_SOLID = .78f
-    /** Opacity of the folder's glass card. */
+    /** Crystal-clear backdrop behind open folders so live wallpaper & Home icons bend visibly through Prismal glass (#Step 8). */
+    const val clearBackground: Boolean = true
+    const val SCRIM = .08f
+    const val SCRIM_SOLID = .45f
     const val CARD = .92f
-
-    /** Home's blur is fully in once the folder has opened this far, so it leads the card instead of arriving after it. */
     const val BLUR_FULL_AT = .6f
 
     fun scrimAlpha(solid: Boolean): Float = if (solid) SCRIM_SOLID else SCRIM
-    /** How much of Home's blurred picture shows for a folder that is [open] (0 to 1) of the way open; none without blur. */
-    fun blurLevel(open: Float, solid: Boolean): Float = if (solid) 0f else (open / BLUR_FULL_AT).coerceIn(0f, 1f)
+    fun blurLevel(open: Float, solid: Boolean): Float = 0f
     fun cardAlpha(solid: Boolean): Float = if (solid) 1f else CARD
     fun scrim(solid: Boolean): Color = Color.Black.copy(alpha = scrimAlpha(solid))
     fun card(solid: Boolean): Color = FolioColors.SurfaceCard.copy(alpha = cardAlpha(solid))
@@ -113,6 +142,23 @@ internal fun RegisterFolderBlur(level: () -> Float) {
     androidx.compose.runtime.DisposableEffect(owner) { onDispose(FolderBlur.register(owner) { latest.value() }) }
 }
 
+/** Synchronized draw-phase blur intensity (0..1) for the in-window App Context Menu (<= 135ms dismiss). */
+internal object MenuBlur {
+    private val sources = androidx.compose.runtime.mutableStateMapOf<Any, () -> Float>()
+    fun level(owner: Any?): Float = owner?.let { sources[it] }?.invoke()?.coerceIn(0f, 1f) ?: 0f
+    internal fun register(owner: Any, source: () -> Float): () -> Unit {
+        sources[owner] = source
+        return { if (sources[owner] === source) sources.remove(owner) }
+    }
+}
+
+@androidx.compose.runtime.Composable
+internal fun RegisterMenuBlur(level: () -> Float) {
+    val owner = androidx.compose.ui.platform.LocalContext.current.asActivity() ?: return
+    val latest = androidx.compose.runtime.rememberUpdatedState(level)
+    androidx.compose.runtime.DisposableEffect(owner) { onDispose(MenuBlur.register(owner) { latest.value() }) }
+}
+
 /**
  * Draws Home's blurred picture over its sharp one by [level]: [blurred] holds a second copy of [home] with the blur on it, shown at
  * that opacity, so the blur fades in with the folder instead of switching on. The sharp picture is skipped once the blur is complete.
@@ -149,11 +195,39 @@ internal fun RegisterOpenWindow(windows: OpenWindows, active: Boolean = true) {
 /** How far a back swipe has gone over the full-screen Settings page (0–1), for predictive back. */
 internal val SheetBackProgress = androidx.compose.runtime.mutableFloatStateOf(0f)
 
-/** A Home layout slider being dragged in Settings, with its bounds in the Settings window (see [SettingsPeek]). */
-internal data class PeekSlider(val label: String, val valueLabel: String, val fraction: Float, val bounds: androidx.compose.ui.geometry.Rect)
+/**
+ * Zero-recomposition Settings Live-Peek controller (#Step 5 §3.3):
+ * [active] transitions ONLY on press-down and release while [fraction] & [valueLabel] update
+ * silently for draw-phase `PeekCapsule` rendering without recomposing parent Settings sheets.
+ */
+@Stable
+internal class SettingsPeekController {
+    var active by mutableStateOf(false)
+    var label by mutableStateOf("")
+    var valueLabel by mutableStateOf("")
+    var fraction by mutableFloatStateOf(0f)
+    var bounds by mutableStateOf(androidx.compose.ui.geometry.Rect.Zero)
 
-/** Set while a Home layout slider is dragged: Settings fades so the real Home shows the change, like iOS. */
-internal val SettingsPeek = androidx.compose.runtime.mutableStateOf<PeekSlider?>(null)
+    fun start(label: String, valueLabel: String, fraction: Float, bounds: androidx.compose.ui.geometry.Rect) {
+        this.label = label
+        this.valueLabel = valueLabel
+        this.fraction = fraction.coerceIn(0f, 1f)
+        this.bounds = bounds
+        this.active = true
+    }
+
+    fun update(valueLabel: String, fraction: Float) {
+        this.valueLabel = valueLabel
+        this.fraction = fraction.coerceIn(0f, 1f)
+    }
+
+    fun end() {
+        this.active = false
+    }
+}
+
+/** Set while a Home layout slider is dragged: Settings fades so the real Home shows the change at 120Hz. */
+internal val SettingsPeek = SettingsPeekController()
 
 /**
  * Top-safe insets that respect the real camera cutout. Folio hides the status bar on Home, which
@@ -193,7 +267,7 @@ internal fun tintOptionsFor(state: LauncherState, wide: Boolean): TintOptions {
 }
 
 /** How strong Home's glass is: widget frost and the outline around widgets and Side Bar capsules (Settings › Glass). */
-internal data class GlassLook(val widget: Float = .26f, val outline: Float = .16f) {
+internal data class GlassLook(val widget: Float = .04f, val outline: Float = .16f) {
     val outlineColor get() = androidx.compose.ui.graphics.Color.White.copy(alpha = outline)
 }
 internal val LocalGlassLook = androidx.compose.runtime.staticCompositionLocalOf { GlassLook() }

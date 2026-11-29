@@ -1,0 +1,8 @@
+# Folio+ Workspace Rules (.antigravity)
+
+1. **Obey [DESIGN_CONTRACT.md](../DESIGN_CONTRACT.md) strictly.** Zero Material You (`dynamicDarkColorScheme`, `dynamicLightColorScheme`), zero stock M3 cards/buttons/dialogs (`ElevatedCard`, `FilledTonalButton`, `FloatingActionButton`, `NavigationBar`, raw `material3.AlertDialog`, raw `material3.ModalBottomSheet`), and zero raw color/dp/sp literals in new UI files (`DesignTokensTest` is enforced).
+2. **Reuse Verified Folio Primitives:** Use `FolioColors`, `FolioSpace`, `FolioRadius`, `FolioType`, `FolioMotion`, `FolioGlass`, `CcLook`, `SpotGlass`, `FolioButton`, `IosSwitch`, `IosSlider`, `IosChip`, `IosSearchField`, `IosSegmented`, `SheetGroup`, `SettingsCard`, `FolioDialog`, `FullScreenPage`, `FormSheet`, and `com.mccal.folio.AlertDialog` / `ModalBottomSheet`.
+3. **Preserve Both Layouts & Visuals:** Keep BOTH the slab-friendly Side Bar (`StatusRail` + vertical dock) AND Classic iOS Bottom Dock + Top Dynamic Island intact and switchable.
+4. **String & Repo Tests First:** Put user-facing strings in `strings.xml` + translations (`ko`, `zh-Hans`) so `HardcodedTextTest`, `TranslatableTextTest`, `UntranslatedNoticeTest`, `StringTranslationParityTest`, `StringEdgeSpacesTest`, and `tools/check-permissions.py` always pass.
+5. **Merge Hygiene:** Keep upstream `namespace` (`com.mccal.folio`) and upstream package directories intact. Put new fork implementations inside `com.folioplus.fork.*` and mark minimal upstream touchpoints with `// [FOLIO+]`.
+6. **Step Gatekeeping:** Execute only the approved step in [FORK_ROADMAP.md](../FORK_ROADMAP.md). Always run `:app:testDebugUnitTest :market:testDebugUnitTest :app:assembleDebug` and wait for explicit approval before starting the next step.

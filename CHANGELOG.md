@@ -5,6 +5,20 @@ Folio is in development), and this file follows [Keep a Changelog](https://keepa
 `versionCode` is derived from the version name ((MAJOR × 10000 + MINOR × 100 + PATCH) × 10 + HOTFIX), so every release sorts correctly and a fix on top of one has nine numbers of its own.
 Folio shows the newest section on the phone after an update, and every version under Settings › What's New › Version History.
 
+## [1.0.1] - 2026-11-28
+
+### Added
+- **Real Wallpaper Liquid Glass:** Live Android System Wallpaper pixel capture with real hardware blur, bold iOS 26 lens refraction, folder glass, and five 120Hz optical sliders.
+- **In-Window Focus Context Menu:** Three-layer unblurred hold menu that locks out release taps and speeds up drag-and-drop SpringBoard springs.
+- **Zero-Shift Edit Controls:** Moves Edit, Undo, and Redo vertically above Add and Done on the bottom-right with zero vertical grid shift.
+
+## [1.0.0] - 2026-11-28
+
+### Added
+- **iOS 27 Optical Liquid Glass:** Snell's law meniscus refraction, Beer-Lambert depth absorption, dual opposing specular arcs, bright-wallpaper luminance protection, and a continuous Clear-to-Tinted slider.
+- **120Hz Hold, Menu & Drag Motion:** Three-path gesture state machine with instant anticipation squeeze, fast-drag bypass, and flicker-free in-window app context menu.
+- **Zero-Telemetry Standalone Duolio:** Release hardening with stripped diagnostic background loops, updated runtime compose stability rules, baseline profile, and standalone `com.duolio.launcher` identity.
+
 ## [0.7.0] - Unreleased
 
 ### Added

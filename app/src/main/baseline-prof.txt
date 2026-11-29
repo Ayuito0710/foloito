@@ -1,0 +1,15 @@
+# Duolio auxiliary ART Baseline Profile covering iOS 27 Optical Liquid Glass, 120Hz Home gestures, and Spotlight hot paths.
+HSPLcom/folioplus/fork/glass/LiquidGlassEngineKt;->**(**)**
+HSPLcom/folioplus/fork/glass/OpticalLiquidGlassParams;->**(**)**
+HSPLcom/folioplus/fork/glass/OpticalGlassCacheHolder;->**(**)**
+HSPLcom/folioplus/fork/glass/HomeBackdropHostKt;->**(**)**
+HSPLcom/folioplus/fork/glass/WallpaperLuminanceGrid;->**(**)**
+HSPLcom/mccal/folio/FolioGlassKt;->**(**)**
+HSPLcom/mccal/folio/SettingsPeekController;->**(**)**
+HSPLcom/mccal/folio/AppContextMenuKt;->**(**)**
+HSPLcom/mccal/folio/HomeDragKt;->**(**)**
+HSPLcom/mccal/folio/HomeHoldGestureStateKt;->**(**)**
+HSPLcom/mccal/folio/HomeHoldGestureController;->**(**)**
+HSPLcom/mccal/folio/LauncherScreenKt;->**(**)**
+HSPLcom/mccal/folio/HomeTilesKt;->**(**)**
+HSPLcom/mccal/folio/SpotlightKt;->**(**)**

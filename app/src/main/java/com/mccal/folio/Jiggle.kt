@@ -1,5 +1,7 @@
 package com.mccal.folio
 
+import com.folioplus.fork.glass.GlassSurfaceRole
+import com.folioplus.fork.glass.LiquidGlassSurface
 import androidx.compose.ui.res.stringResource
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
@@ -147,12 +149,34 @@ internal fun JigglePill(label: String, icon: ImageVector? = null, description: S
 @Composable
 internal fun HomeSearchPill(onClick: () -> Unit) {
     val ink = LocalHomeInk.current
-    Row(Modifier.heightIn(min = 30.dp).clip(CircleShape).background(if (ink.dark) Color.White.copy(alpha = .45f) else Color.White.copy(alpha = .2f))
-        .clickable(role = Role.Button, onClickLabel = stringResource(R.string.search), onClick = onClick)
-        .padding(horizontal = FolioSpace.COMFY.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(Icons.Rounded.Search, null, tint = ink.primary, modifier = Modifier.size(15.dp))
-        Spacer(Modifier.width(5.dp))
-        Text(stringResource(R.string.search), color = ink.primary, fontSize = FolioType.FOOTNOTE.sp, fontWeight = FontWeight.Medium)
+    val glassEnabled = com.folioplus.fork.core.ForkFeatureFlags.SIDEBAR_CONTINUOUS_SCROLL_AND_CAPSULE
+    val opticalShadow = homeGlassTextShadow()
+    val press = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    LiquidGlassSurface(
+        role = GlassSurfaceRole.HOME_WALLPAPER_GLASS,
+        surfaceKind = com.folioplus.fork.glass.GlassSurfaceKind.HOME_PILL,
+        cornerRadius = FolioRadius.GROUP.dp,
+        enabled = glassEnabled,
+        modifier = Modifier
+            .heightIn(min = 30.dp)
+            .liquidGlassSquish(press, intensity = 1.0f)
+            .then(
+                if (glassEnabled) Modifier
+                else Modifier.background(if (ink.dark) Color.White.copy(alpha = .45f) else Color.White.copy(alpha = .2f), CircleShape),
+            )
+            .clip(CircleShape)
+            .clickable(interactionSource = press, indication = null, role = Role.Button, onClickLabel = stringResource(R.string.search), onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            Modifier.padding(horizontal = FolioSpace.COMFY.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Rounded.Search, null, tint = ink.primary, modifier = Modifier.size(15.dp))
+            Spacer(Modifier.width(5.dp))
+            Text(stringResource(R.string.search), color = ink.primary, fontSize = FolioType.FOOTNOTE.sp, fontWeight = FontWeight.Medium,
+                style = androidx.compose.ui.text.TextStyle(shadow = opticalShadow))
+        }
     }
 }
 

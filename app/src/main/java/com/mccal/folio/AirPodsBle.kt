@@ -556,10 +556,10 @@ internal object AirPodsBle {
     fun copyReport(context: Context) {
         val app = context.applicationContext
         val header = listOf(
-            "Folio AirPods report", // english-only
-            "Device: ${android.os.Build.MODEL}, Android ${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT}), Folio ${WhatsNew.currentVersion(app)}", // english-only
+            "Duolio AirPods report", // english-only
+            "Device: ${android.os.Build.MODEL}, Android ${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT}), Duolio ${WhatsNew.currentVersion(app)}", // english-only
         )
         val text = AirPodsBleText.report(state.value, System.currentTimeMillis(), header)
-        app.getSystemService(android.content.ClipboardManager::class.java)?.setPrimaryClip(android.content.ClipData.newPlainText("Folio AirPods report", text)) // english-only
+        app.getSystemService(android.content.ClipboardManager::class.java)?.setPrimaryClip(android.content.ClipData.newPlainText("Duolio AirPods report", text)) // english-only
     }
 }

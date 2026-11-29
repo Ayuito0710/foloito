@@ -98,6 +98,8 @@ internal object FolioColors {
     val Orange = Color(Value.Orange)
     val Yellow = Color(Value.Yellow)
     val Indigo = Color(Value.Indigo)
+    val IndigoLight = Color(0xFFA5A3FF)
+    val IndigoInkOnDark = Color(0xFFF2F0FF)
     val Purple = Color(Value.Purple)
     val Pink = Color(Value.Pink)
     val Cyan = Color(Value.Cyan)
@@ -148,6 +150,17 @@ internal object FolioColors {
     val SecondaryLabelOnLight = Color(0xFF6C6C70)
     /** Supporting text on dark glass and sheets. */
     val SecondaryLabel = Color.White.copy(alpha = .62f)
+    /** Pure neutral optical crystal base tint for light-mode Liquid Glass rendering (zero blue bias). */
+    val GlassBaseTintLight = Color.White
+    /** Pure neutral obsidian dark-mode Liquid Glass base glazing tint & rim. */
+    val GlassBaseTintDark = Color(0xFF0A0A0D)
+    val GlassRimTintDark = Color.White
+    val GlassShadowDark = Color(0xFF020408)
+    val LaunchpadScrim = Color(0x88000000)
+    val SwitcherScrim = Color(0x45000000)
+    /** Crisp high-contrast ink for Light Liquid Glass surfaces over bright wallpapers (#Step 8). */
+    val DuolioDarkInk = Color(0xFF111318)
+    val DuolioBezelDark = Color(0xFF0E0F12)
 }
 
 /**
@@ -219,6 +232,14 @@ internal object FolioRadius {
     const val SEGMENT = 9
     /** A segmented control's thumb: the track's radius minus its 2 dp inset, so the corners stay concentric (DES-8). */
     const val SEGMENT_THUMB = 7
+    /** macOS floating Spotlight command palette radius (#Step 7). */
+    const val FLOATING_SPOTLIGHT = 26
+    /** Expandable 2x2 Large Folder & nested mini-cluster radii (#Step 7). */
+    const val LARGE_FOLDER = 28
+    const val MINI_CLUSTER = 14
+    /** Open FolderPanel squircle corner radius (#Step 7 & #Step 8). */
+    const val FOLDER_PANEL = 38
+    const val OPEN_FOLDER = 36
 }
 
 /**
@@ -317,6 +338,26 @@ internal object FolioMotion {
     val Menu = .78f to 650f
     /** A settle that starts with the finger's speed (a flick, a drop): visibly passes the line and eases back. Never for a tap. */
     val Bounce = .7f to 480f
+    /** Phase 0 hold anticipation on an app icon before Menu or Fast-Drag resolves (~85ms). */
+    val HoldAnticipate = .80f to 920f
+    /** In-window Context Menu ("tabel aplikasi") & focus icon spring pop (~145ms). */
+    val MenuOpen = .72f to 680f
+    /** Icon lift bloom when transitioning into Context Menu. */
+    val MenuBloom = .72f to 680f
+    /** Crisp magnetic pickup lift when picking an app up into Edit drag mode (~130ms). */
+    val DragLift = .70f to 700f
+    /** Zero-mush snappy drop landing snap into a Home or Dock grid cell (~150ms). */
+    val DragDropSnap = .78f to 620f
+    /** Tight iOS-style neighbor reflow shuffle during live drag rearrangement. */
+    val CellReflow = .82f to 560f
+    /** Volume-conserving liquid droplet squish compression & bouncy overshoot rebound (#Step 7). */
+    val SquishPress = .72f to 820f
+    val SquishRebound = .46f to 520f
+    val ScrollStretchRebound = .50f to 460f
+    val QuickSwitcherSpring = .78f to 580f
+    val LaunchpadSwoop = .80f to 520f
+    /** Canonical Step 8 Liquid Glass spring (Framer Motion stiffness=350, damping=25, mass=0.8 -> dampingRatio ~= 0.75f). */
+    val DuolioGlass = .75f to 350f
 
     /**
      * True while the 0.6.9 motion pass is on for this phone. It follows [FeatureGate.MOTION_V2] when the app starts, and

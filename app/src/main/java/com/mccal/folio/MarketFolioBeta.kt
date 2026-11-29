@@ -133,7 +133,7 @@ internal fun MarketFolioBetaPage(showBack: Boolean, backTitle: String, onBack: (
         SheetGroupLabel(stringResource(R.string.from_this_source))
         when {
             // Folio Dev and other test builds never update themselves; say so rather than offer a button that can't.
-            !supported -> CardNote(stringResource(R.string.folio_dev_a_test_build_it_updates_from_n))
+            !supported -> CardNote(stringResource(if (com.folioplus.fork.core.ForkConfig.DISABLE_UPSTREAM_SELF_UPDATE) R.string.fork_updates_disabled else R.string.folio_dev_a_test_build_it_updates_from_n)) // [FOLIO+]
             !betaOn -> {
                 CardNote(stringResource(R.string.beta_updates_are_off_here))
                 SheetGroup(Modifier.padding(top = FolioSpace.SMALL.dp)) {

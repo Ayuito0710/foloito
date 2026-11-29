@@ -135,7 +135,7 @@ data class LauncherState(
     val minPages: Int = 1,
     /** Home pages the person hid in the Page overview, by real page number. They keep their apps; see [HomePages]. */
     val hiddenPages: Set<Int> = emptySet(),
-    val statusStyle: StatusStyle = StatusStyle(),
+    val statusStyle: StatusStyle = StatusStyle(railGlass = .04f),
     val foldEffect: Boolean = true,
     val foldIntensity: Float = 1f,
     /** Fold style: blur only (false) or iPhone Duo — still 1:1 right half plus blur (true). */
@@ -263,7 +263,7 @@ data class LauncherState(
     /** Dock along the bottom on phone-sized screens (the cover) in portrait, instead of on the Side Bar. */
     val cornerRadius: Float = 40f,
     /** Frost behind Home's widgets (0 = clear, 1 = solid). The Side Bar's is statusStyle.railGlass. */
-    val widgetGlass: Float = .26f,
+    val widgetGlass: Float = .04f,
     val folderColumns: Int = 0,
     /** Tweaks the user has added from the Tweak Library; only these show in Settings › Tweaks. */
     val installedTweaks: Set<String> = emptySet(),
@@ -350,11 +350,77 @@ data class LauncherState(
     val simple: SimpleSetup? = null,
     /** The same for the upright inner screen, kept apart so it and the sideways inner screen stop overwriting each other. */
     val homeFitUpright: Int = 0,
+    /** Step 3 continuous Liquid Glass transparency level (0f = Ultra Clear, 0.5f = Balanced, 1f = Tinted). */ // [FOLIO+]
+    val liquidGlassLevel: Float = com.folioplus.fork.glass.LiquidGlassLook.DEFAULT_LEVEL,
+    /** Step 6 optical glass 5-slider controls (#Step 6 Pillar 2). */ // [FOLIO+]
+    val glassTransparency: Float = 0.08f,
+    val glassBlur: Float = 0.14f,
+    val glassRefraction: Float = 0.55f,
+    val glassColorSharpness: Float = 0.60f,
+    val glassSpecularGloss: Float = 0.85f,
+    val glassTone: com.folioplus.fork.glass.LiquidGlassTone = com.folioplus.fork.glass.LiquidGlassTone.LIGHT,
+    val glassToneMode: com.folioplus.fork.glass.LiquidGlassToneMode = com.folioplus.fork.glass.LiquidGlassToneMode.AUTO,
+    val appLibraryStyle: AppLibraryStyle = AppLibraryStyle.IOS_CATEGORIES,
+    val quickSwitcherEnabled: Boolean = true,
+    /** Step 3 continuous vertical Side Bar dock scroll (locked 4-slot capsule with 16+ logical capacity). */ // [FOLIO+]
+    val dockScrollable: Boolean = true,
+    /** Step 4 dynamic gyroscope specular highlight tilt on Liquid Glass rims. */ // [FOLIO+]
+    val glassSpecularTilt: Boolean = true,
+    /** Step 8 working Prismal Liquid Glass switches & configuration (#Step 8). */ // [FOLIO+]
+    val liquidRefractionEnabled: Boolean = true,
+    val glassFinish: DuolioGlassFinish = DuolioGlassFinish.CLEAR,
+    val homePlacementMode: HomePlacementMode = HomePlacementMode.GRID,
+    val subgridItemOffsets: Map<String, SubgridOffset> = emptyMap(),
+    val freeformPositions: Map<String, FreeformCoord> = emptyMap(),
+    val widgetStackOptions: Map<Int, SmartStackOptions> = emptyMap(),
+    val customCategories: AppCategoryConfig = AppCategoryConfig(),
+    /** Duolio v0.25 decoupled PrismalAGSL Liquid Glass sliders & settings (Section 1.2). */
+    val blurAmount: Float = 0.25f,
+    val tintAmount: Float = 0.28f,
+    val liquidAmount: Float = 0.65f,
+    val gyroSpecularEnabled: Boolean = true,
+    /** Duolio v0.25 Nova-style Subgrid, Adaptive Dock Buffer, Widget-First Page 1, Squircle & Launchpad fields. */
+    val subgridEnabled: Boolean = false,
+    val bottomDockVerticalOffsetDp: Float = 8f,
+    val widgetFirstPage1: Boolean = false,
+    val widgetFirstMigratedItemIds: Set<String> = emptySet(),
+    val widgetFirstInsertedPage: Boolean = false,
+    val avoidTopDeadZone: Boolean = false,
+    val cornerCurvature: Float = 0.55f,
+    val clipIconPackShapes: Boolean = false,
+    val pinchToLaunchpad: Boolean = true,
     val loading: Boolean = true,
     /** Home's own apps are in. At a start they come ahead of the rest, while [loading] stays true (not saved). */
     val homeAppsLoaded: Boolean = false,
     val error: String? = null,
 ) {
+    val toneMode: LiquidGlassToneMode get() = glassToneMode
+
+    internal fun duolioLiquidGlassSettings(): DuolioLiquidGlassSettings =
+        DuolioLiquidGlassSettings(
+            toneMode = glassToneMode,
+            blurAmount = blurAmount,
+            tintAmount = tintAmount,
+            liquidAmount = liquidAmount,
+            gyroSpecularEnabled = gyroSpecularEnabled,
+        )
+
+    internal fun duolioGlassConfig(overLight: Boolean = false): DuolioGlassConfig =
+        DuolioGlassConfig(
+            refractionEnabled = liquidRefractionEnabled && liquidAmount > 0.02f,
+            toneMode = glassToneMode,
+            finish = glassFinish,
+            overLight = overLight,
+        )
+    internal fun opticalGlassConfig(): com.folioplus.fork.glass.OpticalGlassConfig =
+        com.folioplus.fork.glass.OpticalGlassConfig(
+            transparency = glassTransparency,
+            blur = glassBlur,
+            refraction = glassRefraction,
+            colorSharpness = glassColorSharpness,
+            specularGloss = glassSpecularGloss,
+            tone = glassTone,
+        )
     val order: List<String> get() = homeSlots.filterNotNull()
     val widgets: List<Int> get() = layout.widgets
     val layout: HomeLayout get() = HomeLayout(homeSlots, dock, widgetPlacements, folders, widgetRestores, leadingSlots, minPages)
@@ -471,18 +537,35 @@ fun effectiveHomeRows(setting: Int, fitCompact: Int, fitExpanded: Int, fitUprigh
         .coerceIn(BASE_APP_ROWS, MAX_APP_ROWS)
 
 /**
- * The newest saved-state schema this build reads. 11: Hide in Landscape on the unfolded screen; 10: icon actions; 9: 36-cell Home pages (More rows); 6–8 had 24.
+ * The newest saved-state schema this build reads. 12: 10-row 48-cell pages, Subgrid/Freeform placement, Prismal toggle, Custom Categories & Smart Stack options; 11: Hide in Landscape on the unfolded screen; 10: icon actions; 9: 36-cell Home pages (More rows); 6–8 had 24.
  * A save is written with [stateSchemaFor], not always with this number.
  */
-const val STATE_SCHEMA = 11
+const val STATE_SCHEMA = 12
 
 /**
- * The schema a save is written with: the lowest one that holds everything in it. A phone that uses nothing from schema 10
- * keeps writing 9, so an older Folio still reads it. A phone with icon actions writes 10, and an older Folio then refuses
- * the file and says so (the damaged-state path) instead of reading it, dropping the actions on its next save, and losing
- * them without a word when the newer Folio comes back.
+ * The schema a save is written with: the lowest one that holds everything in it.
  */
 internal fun stateSchemaFor(s: LauncherState) = when {
+    s.homeRows >= 8 ||
+        s.homeSlots.size > LEGACY_HOME_CELLS_36 ||
+        s.homePlacementMode != HomePlacementMode.GRID ||
+        s.subgridItemOffsets.isNotEmpty() ||
+        s.freeformPositions.isNotEmpty() ||
+        s.widgetStackOptions.isNotEmpty() ||
+        !s.customCategories.isEmpty ||
+        !s.liquidRefractionEnabled ||
+        s.glassFinish != DuolioGlassFinish.CLEAR ||
+        s.subgridEnabled ||
+        s.widgetFirstPage1 ||
+        s.avoidTopDeadZone ||
+        s.bottomDockVerticalOffsetDp != 8f ||
+        s.blurAmount != 0.25f ||
+        s.tintAmount != 0.28f ||
+        s.liquidAmount != 0.65f ||
+        !s.gyroSpecularEnabled ||
+        s.cornerCurvature != 0.55f ||
+        s.clipIconPackShapes ||
+        !s.pinchToLaunchpad -> 12
     s.islandHideLandscapeInner -> 11
     s.iconActions.isNotEmpty() -> 10
     else -> 9
@@ -495,11 +578,10 @@ internal fun v9BackupNeeded(sourceSchema: Int, writtenSchema: Int, hasBackup: Bo
 internal fun v10BackupNeeded(sourceSchema: Int, writtenSchema: Int, hasBackup: Boolean) = sourceSchema < 11 && writtenSchema >= 11 && !hasBackup
 
 /**
- * The schema that brought More rows. A save older than this was arranged in four rows, and keeps them; anything
- * from this schema on already had Automatic. Pinned to 9 rather than following [STATE_SCHEMA], or the next schema
- * bump would start treating 0.6.5 saves as old and take their Automatic rows away.
+ * The schema that brought More rows.
  */
 const val MORE_ROWS_SCHEMA = 9
+const val MORE_ROWS_10_SCHEMA = 12
 
 /**
  * Home's state. A [readOnly] model (Discover's) shows the saved Home but never saves it, and never takes Home's place as
@@ -767,7 +849,7 @@ class LauncherModel(application: Application, private val readOnly: Boolean) : A
                     val reconciled = reconcileFolders(HomeLayout(validPins, validDock, old.widgetPlacements, old.folders,
                         old.widgetRestores, old.leadingSlots, old.minPages), removedIds)
                     old.copy(apps = entries, profiles = profiles, homeSlots = reconciled.slots, leadingSlots = reconciled.leadingSlots,
-                        dock = trimmedDock(reconciled.dock), folders = reconciled.folders,
+                        dock = trimmedDock(reconciled.dock, dockMaxFor(old.dockScrollable)), folders = reconciled.folders,
                         iconStacks = IconStacks.prune(old.iconStacks, old.iconStacks.keys + old.iconStacks.values.flatten() - removedIds),
                         appNames = old.appNames - removedIds, iconActions = old.iconActions - removedIds, appIconStyles = old.appIconStyles - removedIds.also { gone -> AppIconPictures.deleteAll(getApplication(), gone.filter { old.appIconStyles[it]?.hasPicture == true }); ScreenshotSwap.forget(getApplication(), gone) },
                         canUndoEdit = old.canUndoEdit && old.layout == reconciled, loading = false, homeAppsLoaded = true,
@@ -995,14 +1077,23 @@ class LauncherModel(application: Application, private val readOnly: Boolean) : A
 
     fun setDock(slot: Int, id: String?) {
         if (statePayloadInvalid) return
-        if (slot !in mutable.value.dock.indices) return
+        val oldDock = mutable.value.dock
+        val maxSlots = dockMaxFor(mutable.value.dockScrollable)
+        val canAppend = slot == oldDock.size && id != null && oldDock.size < maxSlots
+        if (slot !in oldDock.indices && !canAppend) return
         if (id != null && (isReservedFolderId(id) || mutable.value.folders.any { id in it.appIds })) return
-        mutable.update { old -> old.copy(canUndoEdit = false,
-            homeSlots = if (id == null) old.homeSlots else old.homeSlots.map { it?.takeUnless(id::equals) }.dropLastWhile { it == null },
-            leadingSlots = if (id == null) old.leadingSlots else old.leadingSlots.map { it?.takeUnless(id::equals) },
-            dock = trimmedDock(old.dock.mapIndexed { index, value ->
-                when { index == slot -> id; value == id && id != null -> null; else -> value }
-            })) }
+        mutable.update { old ->
+            val currentMax = dockMaxFor(old.dockScrollable)
+            val appendNow = slot == old.dock.size && id != null && old.dock.size < currentMax
+            val base = old.dock.map { value -> if (id != null && value == id) null else value }
+            val nextDock = if (appendNow) base + id else base.mapIndexed { index, value -> if (index == slot) id else value }
+            old.copy(
+                canUndoEdit = false,
+                homeSlots = if (id == null) old.homeSlots else old.homeSlots.map { it?.takeUnless(id::equals) }.dropLastWhile { it == null },
+                leadingSlots = if (id == null) old.leadingSlots else old.leadingSlots.map { it?.takeUnless(id::equals) },
+                dock = trimmedDock(nextDock, currentMax),
+            )
+        }
         persist()
     }
 
@@ -1019,6 +1110,11 @@ class LauncherModel(application: Application, private val readOnly: Boolean) : A
     }
 
     /** How many dock places the window now shown has (see [com.mccal.folio.dockCapacity]); set by the Home screen, not saved. */
+    private fun dockMaxFor(scrollable: Boolean = mutable.value.dockScrollable): Int =
+        if (com.folioplus.fork.core.ForkFeatureFlags.SIDEBAR_CONTINUOUS_SCROLL_AND_CAPSULE && scrollable) {
+            SCROLLABLE_DOCK_MAX_SLOTS
+        } else MAX_DOCK_SLOTS // [FOLIO+]
+
     @Volatile var dockCapacity: Int = STANDARD_DOCK_SLOTS
 
     fun applyDrop(id: String, target: DropTarget): Boolean {
@@ -1058,6 +1154,13 @@ class LauncherModel(application: Application, private val readOnly: Boolean) : A
         return commitLayout(com.mccal.folio.reorderFolder(mutable.value.layout, folderId, sorted))
     }
     fun folder(id: String) = mutable.value.layout.folder(id)
+    fun toggleFolderLarge(folderId: String): Boolean {
+        val current = mutable.value.layout
+        val folder = current.folder(folderId) ?: return false
+        val updated = if (folder.large) shrinkFolderTo1x1(current, folderId)
+            else expandFolderMakingRoom(current, folderId, mutable.value.homeAppRows) ?: return false
+        return commitLayout(updated)
+    }
 
     /**
      * [before] is the Home the user had when they chose to restore. It differs from the current state when the Market
@@ -1088,7 +1191,7 @@ class LauncherModel(application: Application, private val readOnly: Boolean) : A
         // A restored name replaces the one on this phone; names this backup says nothing about are left alone.
         val names = old.appNames + preview.appNames
         mutable.value = old.copy(appNames = names, appIconStyles = old.appIconStyles + preview.appIconStyles, iconActions = old.iconActions + preview.iconActions, apps = old.apps.withAppNames(names),
-            homeSlots = restored.slots, leadingSlots = restored.leadingSlots, dock = trimmedDock(restored.dock),
+            homeSlots = restored.slots, leadingSlots = restored.leadingSlots, dock = trimmedDock(restored.dock, dockMaxFor(old.dockScrollable)),
             // The hidden pages were numbers in the old layout; in a restored one they would hide other pages, so every page shows.
             hiddenPages = emptySet(),
             widgetPlacements = restored.widgetPlacements, folders = restored.folders,
@@ -1138,6 +1241,11 @@ class LauncherModel(application: Application, private val readOnly: Boolean) : A
 
     fun removeFromStack(slot: Int, id: Int) = rearrangeStack(slot) { primary, extras -> WidgetStacks.remove(primary, extras, id) }
     fun showFirstInStack(slot: Int, id: Int) = rearrangeStack(slot) { primary, extras -> WidgetStacks.showFirst(primary, extras, id) }
+    fun moveStackCard(slot: Int, fromIndex: Int, toIndex: Int) =
+        rearrangeStack(slot) { primary, extras -> WidgetStacks.move(primary, extras, fromIndex, toIndex) }
+    fun setWidgetStackOptions(slot: Int, options: SmartStackOptions) = updateSettings(soon = false) {
+        it.copy(widgetStackOptions = it.widgetStackOptions + (slot to options))
+    }
 
     private fun rearrangeStack(slot: Int, change: (Int, List<Int>) -> Pair<Int, List<Int>>?): Boolean {
         if (statePayloadInvalid) return false
@@ -1220,7 +1328,7 @@ class LauncherModel(application: Application, private val readOnly: Boolean) : A
         if (recovering) leaveDamagedLayout(restoring = true)
         undoLayout = (old.layout to next).takeUnless { recovering }
         undoImportSettings = null
-        mutable.value = old.copy(homeSlots = next.slots, leadingSlots = next.leadingSlots, dock = trimmedDock(next.dock),
+        mutable.value = old.copy(homeSlots = next.slots, leadingSlots = next.leadingSlots, dock = trimmedDock(next.dock, dockMaxFor(old.dockScrollable)),
             widgetPlacements = next.widgetPlacements, folders = next.folders, widgetRestores = next.widgetRestores, minPages = next.minPages,
             // Only stacks of the restored widgets: a snapshot widget landing in a reused slot mustn't inherit another stack.
             widgetStacks = WidgetStacks.prune(old.widgetStacks, next.widgetPlacements.map { it.slot }.toSet()),
@@ -1362,9 +1470,151 @@ class LauncherModel(application: Application, private val readOnly: Boolean) : A
     fun removePackagedEffect(id: String) = updateSettings(soon = false) { it.withoutPackagedEffect(id) }
     fun setPackagedEffect(id: String) = updateSettings(soon = false) { it.withPackagedEffect(id) }
     fun setGlassOutline(value: Float) = updateSettings(soon = true) { it.copy(glassOutline = value.coerceIn(0f, 1f)) }
+    /** Step 3 continuous Liquid Glass transparency slider with synced widget & rail frost (#Step 3). */ // [FOLIO+]
+    fun setLiquidGlassLevel(value: Float) = updateSettings(soon = true) {
+        val level = value.coerceIn(0f, 1f)
+        val frost = com.folioplus.fork.glass.LiquidGlassLook.syncedFrostValue(level)
+        it.copy(liquidGlassLevel = level, widgetGlass = frost, statusStyle = it.statusStyle.copy(railGlass = frost))
+    }
+    fun setDockScrollable(value: Boolean) = updateSettings(soon = false) { old ->
+        val newMax = dockMaxFor(value)
+        dockCapacity = newMax
+        if (!value && old.dock.size > newMax) {
+            val displaced = old.dock.drop(newMax).filterNotNull()
+            val keptDock = trimmedDock(old.dock, newMax)
+            val restored = restoreDisplacedAppsToHome(old.layout.copy(dock = keptDock), displaced, old.homeAppRows)
+            old.copy(dockScrollable = false, homeSlots = restored.slots, dock = restored.dock)
+        } else {
+            old.copy(dockScrollable = value, dock = trimmedDock(old.dock, newMax))
+        }
+    }
+    fun setGlassSpecularTilt(value: Boolean) = updateSettings(soon = false) { it.copy(glassSpecularTilt = value) } // [FOLIO+]
+    fun setGlassTransparency(value: Float) = updateSettings(soon = true) {
+        val v = value.coerceIn(0f, 1f)
+        val frost = com.folioplus.fork.glass.LiquidGlassLook.syncedFrostValue(v)
+        it.copy(glassTransparency = v, liquidGlassLevel = v, widgetGlass = frost, statusStyle = it.statusStyle.copy(railGlass = frost))
+    }
+    fun setGlassBlur(value: Float) = updateSettings(soon = true) { it.copy(glassBlur = value.coerceIn(0f, 1f)) }
+    fun setGlassRefraction(value: Float) = updateSettings(soon = true) { it.copy(glassRefraction = value.coerceIn(0f, 1f)) }
+    fun setGlassColorSharpness(value: Float) = updateSettings(soon = true) { it.copy(glassColorSharpness = value.coerceIn(0f, 1f)) }
+    fun setGlassSpecularGloss(value: Float) = updateSettings(soon = true) { it.copy(glassSpecularGloss = value.coerceIn(0f, 1f)) }
+    fun applyClearGlassPreset() = updateSettings(soon = false) {
+        val c = com.folioplus.fork.glass.OpticalGlassConfig.Clear
+        val frost = com.folioplus.fork.glass.LiquidGlassLook.syncedFrostValue(c.transparency)
+        it.copy(
+            glassTransparency = c.transparency,
+            glassBlur = c.blur,
+            glassRefraction = c.refraction,
+            glassColorSharpness = c.colorSharpness,
+            glassSpecularGloss = c.specularGloss,
+            liquidGlassLevel = com.folioplus.fork.glass.LiquidGlassLook.PRESET_CLEAR,
+            widgetGlass = frost,
+            statusStyle = it.statusStyle.copy(railGlass = frost),
+        )
+    }
+    fun applyTintedGlassPreset() = updateSettings(soon = false) {
+        val c = com.folioplus.fork.glass.OpticalGlassConfig.Tinted
+        val frost = com.folioplus.fork.glass.LiquidGlassLook.syncedFrostValue(c.transparency)
+        it.copy(
+            glassTransparency = c.transparency,
+            glassBlur = c.blur,
+            glassRefraction = c.refraction,
+            glassColorSharpness = c.colorSharpness,
+            glassSpecularGloss = c.specularGloss,
+            liquidGlassLevel = com.folioplus.fork.glass.LiquidGlassLook.PRESET_TINTED,
+            widgetGlass = frost,
+            statusStyle = it.statusStyle.copy(railGlass = frost),
+        )
+    }
+    fun applyExtremeGlassPreset() = updateSettings(soon = false) {
+        val c = com.folioplus.fork.glass.OpticalGlassConfig.Extreme
+        val frost = com.folioplus.fork.glass.LiquidGlassLook.syncedFrostValue(c.transparency)
+        it.copy(
+            glassTransparency = c.transparency,
+            glassBlur = c.blur,
+            glassRefraction = c.refraction,
+            glassColorSharpness = c.colorSharpness,
+            glassSpecularGloss = c.specularGloss,
+            liquidGlassLevel = com.folioplus.fork.glass.LiquidGlassLook.PRESET_CLEAR,
+            widgetGlass = frost,
+            statusStyle = it.statusStyle.copy(railGlass = frost),
+        )
+    }
+    fun setGlassToneMode(mode: com.folioplus.fork.glass.LiquidGlassToneMode) = updateSettings(soon = false) {
+        it.copy(
+            glassToneMode = mode,
+            glassTone = when (mode) {
+                com.folioplus.fork.glass.LiquidGlassToneMode.DARK -> com.folioplus.fork.glass.LiquidGlassTone.DARK
+                com.folioplus.fork.glass.LiquidGlassToneMode.LIGHT -> com.folioplus.fork.glass.LiquidGlassTone.LIGHT
+                com.folioplus.fork.glass.LiquidGlassToneMode.AUTO -> it.glassTone
+            },
+        )
+    }
+    fun setAppLibraryStyle(style: AppLibraryStyle) = updateSettings(soon = false) { it.copy(appLibraryStyle = style) }
+    fun setLiquidRefractionEnabled(enabled: Boolean) = updateSettings(soon = false) { it.copy(liquidRefractionEnabled = enabled) }
+    fun setGlassFinish(finish: DuolioGlassFinish) = updateSettings(soon = false) { it.copy(glassFinish = finish) }
+    fun setHomePlacementMode(mode: HomePlacementMode) = updateSettings(soon = false) { it.copy(homePlacementMode = mode) }
+    fun setSubgridOffset(key: String, offset: SubgridOffset) = updateSettings(soon = false) { st ->
+        st.copy(subgridItemOffsets = if (offset.isZero) st.subgridItemOffsets - key else st.subgridItemOffsets + (key to offset))
+    }
+    fun setFreeformCoord(key: String, coord: FreeformCoord) = updateSettings(soon = false) {
+        it.copy(freeformPositions = it.freeformPositions + (key to coord))
+    }
+    fun resetFreePositionsToGrid() = updateSettings(soon = false) {
+        it.copy(subgridItemOffsets = emptyMap(), freeformPositions = emptyMap())
+    }
+    fun setCustomCategories(config: AppCategoryConfig) = updateSettings(soon = false) {
+        it.copy(customCategories = config)
+    }
+    fun setBlurAmount(value: Float) = updateSettings(soon = true) {
+        val v = value.coerceIn(0f, 1f)
+        it.copy(blurAmount = v, glassBlur = v)
+    }
+    fun setTintAmount(value: Float) = updateSettings(soon = true) {
+        val v = value.coerceIn(0f, 1f)
+        val frost = com.folioplus.fork.glass.LiquidGlassLook.syncedFrostValue(v)
+        it.copy(
+            tintAmount = v,
+            glassTransparency = v,
+            liquidGlassLevel = v,
+            widgetGlass = frost,
+            statusStyle = it.statusStyle.copy(railGlass = frost),
+        )
+    }
+    fun setLiquidAmount(value: Float) = updateSettings(soon = true) {
+        val v = value.coerceIn(0f, 1f)
+        it.copy(liquidAmount = v, glassRefraction = v, liquidRefractionEnabled = v > 0.02f)
+    }
+    fun setGyroSpecularEnabled(enabled: Boolean) = updateSettings(soon = false) {
+        it.copy(gyroSpecularEnabled = enabled, glassSpecularTilt = enabled)
+    }
+    fun setBottomDockVerticalOffsetDp(offsetDp: Float) = updateSettings(soon = true) {
+        it.copy(bottomDockVerticalOffsetDp = offsetDp.coerceIn(0f, 48f))
+    }
+    fun setSubgridEnabled(enabled: Boolean) = updateSettings(soon = false) {
+        it.copy(subgridEnabled = enabled)
+    }
+    fun setAvoidTopDeadZone(enabled: Boolean) = updateSettings(soon = false) {
+        it.copy(avoidTopDeadZone = enabled)
+    }
+    fun setCornerCurvature(curvature: Float) = updateSettings(soon = true) {
+        it.copy(cornerCurvature = curvature.coerceIn(0f, 1f))
+    }
+    fun setClipIconPackShapes(clip: Boolean) = updateSettings(soon = false) {
+        it.copy(clipIconPackShapes = clip)
+    }
+    fun setPinchToLaunchpad(enabled: Boolean) = updateSettings(soon = false) {
+        it.copy(pinchToLaunchpad = enabled)
+    }
+    fun setQuickSwitcherEnabled(enabled: Boolean) = updateSettings(soon = false) { it.copy(quickSwitcherEnabled = enabled) }
     /** One tap for the whole glass look: widgets and Side Bar together. */
     fun setGlassPreset(frost: Float) = updateSettings(soon = false) {
-        it.copy(widgetGlass = frost, statusStyle = it.statusStyle.copy(railGlass = frost)) }
+        it.copy(
+            liquidGlassLevel = com.folioplus.fork.glass.LiquidGlassLook.levelFromFrost(frost), // [FOLIO+]
+            widgetGlass = frost,
+            statusStyle = it.statusStyle.copy(railGlass = frost),
+        )
+    }
     fun setDimWallpaperDark(value: Boolean) = updateSettings(soon = false) { it.copy(dimWallpaperDark = value) }
     fun setHomeScrim(value: Boolean) = updateSettings(soon = false) { it.copy(homeScrim = value) }
     fun setIconTintFromWallpaper(value: Boolean) = updateSettings(soon = false) { it.copy(iconTintFromWallpaper = value) }
@@ -1422,7 +1672,7 @@ class LauncherModel(application: Application, private val readOnly: Boolean) : A
     private fun commitLayout(requested: HomeLayout): Boolean {
         if (statePayloadInvalid) return false
         // The dock is as big as what is in it (four at least), so a place left empty at its end closes.
-        val next = requested.copy(dock = trimmedDock(requested.dock))
+        val next = requested.copy(dock = trimmedDock(requested.dock, dockMaxFor(mutable.value.dockScrollable)))
         // A Focus limiting Home pages, or a page the person hid, locks editing: Home shows a filtered copy, so its positions aren't the real ones.
         if (FocusPages.isLocked(mutable.value)) return false
         val old = mutable.value
@@ -1436,6 +1686,7 @@ class LauncherModel(application: Application, private val readOnly: Boolean) : A
             widgetRestores = next.widgetRestores,
             // Keep stacks of the undoable previous layout too, so undoing a removal brings the whole stack back.
             widgetStacks = WidgetStacks.prune(old.widgetStacks, (next.widgetPlacements + old.widgetPlacements).map { it.slot }.toSet()),
+            widgetStackOptions = WidgetStacks.pruneOptions(old.widgetStackOptions, (next.widgetPlacements + old.widgetPlacements).map { it.slot }.toSet()),
             bigClockStyles = old.bigClockStyles.filterKeys { slot -> slot in (next.widgetPlacements + old.widgetPlacements).map { it.slot }.toSet() },
             editRevision = old.editRevision + 1, canUndoEdit = true)
         persist()
@@ -1452,7 +1703,7 @@ class LauncherModel(application: Application, private val readOnly: Boolean) : A
         mutable.value = old.copy(homeSlots = reconcileHomeSlots(before.slots, installed),
             pageStyles = side?.pageStyles ?: old.pageStyles, hiddenPages = side?.hiddenPages ?: old.hiddenPages, focusModes = side?.focusModes ?: old.focusModes,
             leadingSlots = before.leadingSlots.map { it?.takeIf(installed::contains) },
-            dock = trimmedDock(before.dock.map { it?.takeIf(installed::contains) }), widgetPlacements = before.widgetPlacements, folders = before.folders,
+            dock = trimmedDock(before.dock.map { it?.takeIf(installed::contains) }, dockMaxFor(old.dockScrollable)), widgetPlacements = before.widgetPlacements, folders = before.folders,
             widgetStacks = WidgetStacks.prune(old.widgetStacks + stacksForUndo(), before.widgetPlacements.map { it.slot }.toSet()),
             bigClockStyles = old.bigClockStyles.filterKeys { slot -> slot in before.widgetPlacements.map { it.slot }.toSet() },
             widgetRestores = before.widgetRestores, compact = settings?.compact ?: old.compact,
@@ -1722,7 +1973,7 @@ class LauncherModel(application: Application, private val readOnly: Boolean) : A
         val installed = (mutable.value.apps.map { it.id } + layout.folders.map { it.id }).toSet()
         mutable.update { it.copy(homeSlots = reconcileHomeSlots(layout.slots, installed),
             leadingSlots = layout.slotsForPage(-1).map { id -> id?.takeIf { it in installed || isFolderId(it) } },
-            dock = trimmedDock(layout.dock.map { id -> id?.takeIf { it in installed || isFolderId(it) } }), widgetPlacements = layout.widgetPlacements,
+            dock = trimmedDock(layout.dock.map { id -> id?.takeIf { it in installed || isFolderId(it) } }, dockMaxFor()), widgetPlacements = layout.widgetPlacements,
             folders = layout.folders, widgetRestores = layout.widgetRestores, widgetStacks = emptyMap(),
             canUndoEdit = false, editRevision = it.editRevision + 1) }
         undoLayout = null
@@ -1739,14 +1990,26 @@ class LauncherModel(application: Application, private val readOnly: Boolean) : A
 
     private var persistJob: kotlinx.coroutines.Job? = null
     private var persistPending = false
-    /** Coalesces rapid changes (sliders) into one write shortly after they stop. */
+    /** Coalesces rapid changes (sliders) on a background coroutine so 120Hz UI drags never block on JSON/I/O. */
     private fun persistSoon() {
         persistJob?.cancel()
         persistPending = true
-        persistJob = viewModelScope.launch { kotlinx.coroutines.delay(300); persist() }
+        persistJob = viewModelScope.launch {
+            kotlinx.coroutines.delay(180)
+            if (readOnly || needsMigration || statePayloadInvalid) {
+                persistPending = false
+                return@launch
+            }
+            val snapshot = mutable.value
+            val serialized = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                serializeStatePayload(snapshot)
+            }
+            persistPending = false
+            commitSerializedState(snapshot, serialized)
+        }
     }
 
-    /** Writes a change that is still waiting out its delay, so leaving Home within that moment doesn't lose it. */
+    /** Writes a change that is still waiting out its delay, so leaving Home or releasing a slider doesn't lose it. */
     fun flushPending() {
         if (!persistPending) return
         persistJob?.cancel()
@@ -1799,90 +2062,12 @@ class LauncherModel(application: Application, private val readOnly: Boolean) : A
 
     private fun writeState() {
         val s = mutable.value
-        fun preset(p: LayoutPreset) = JSONObject().put("iconSize", p.iconSize).put("rowGap", p.rowGap)
-            .put("dockWidth", p.dockWidth).put("dockPosition", p.dockPosition).put("dockAlignToGrid", p.dockAlignToGrid)
-            .put("dockPlacement", p.dockPlacement.name).put("statusAlignToGrid", p.statusAlignToGrid).put("statusPosition", p.statusPosition)
-            .put("columnGap", p.columnGap).put("dockSpacing", p.dockSpacing).put("widgetScale", p.widgetScale).put("pageTop", p.pageTop).put("dockSize", p.dockSize).put("dockCentered", p.dockCentered).put("dockCompact", p.dockCompact)
-        val widgets = JSONArray().also { array -> s.widgetPlacements.forEach { w -> array.put(JSONObject()
-            .put("slot", w.slot).put("id", w.id).put("page", w.page).put("column", w.column).put("row", w.row)
-            .put("spanX", w.spanX).put("spanY", w.spanY)
-            .apply { if (w.offsetX != 0f) put("offsetX", w.offsetX.toDouble()); if (w.offsetY != 0f) put("offsetY", w.offsetY.toDouble()) }) } }
-        val folders = JSONArray().also { array -> s.folders.forEach { folder -> array.put(JSONObject()
-            .put("id", folder.id).put("title", folder.title).put("apps", JSONArray(folder.appIds))) } }
-        val restores = JSONArray().also { array -> s.widgetRestores.forEach { restore -> array.put(JSONObject()
-            .put("slot", restore.slot).put("provider", restore.providerComponent).put("userSerial", restore.userSerial)
-            .put("title", restore.title).put("profileLabel", restore.profileLabel).put("work", restore.isWork)
-            .put("sourceScope", restore.sourceScope)) } }
-        val data = JSONObject().put("schema", stateSchemaFor(s)).put("pinned", JSONArray(s.order)).put("homeSlots", JSONArray(s.homeSlots))
-            .put("leadingSlots", JSONArray(s.leadingSlots)).put("dock", JSONArray(s.dock.take(STANDARD_DOCK_SLOTS)))
-            .put("widgets", widgets).put("labels", s.labels)
-            .put("folders", folders)
-            .put("restores", restores)
-            .put("googleSearch", s.googleSearch)
-            .put("verticalStatus", s.verticalStatus)
-            .also { o -> if (s.fullWidthRestore.isNotEmpty()) o.put("fullWidthRestore", JSONObject(s.fullWidthRestore)) }
-            .put(SettingKeys.LEFT_HANDED, s.leftHanded)
-            .put("hiddenApps", JSONArray(s.hiddenApps.toList()))
-            .put("island", s.island)
-            .put("folioPanels", s.folioPanels)
-            .put("minPages", s.minPages)
-            // Only when a page is hidden, so a save from before the Page overview keeps its shape (and an older Folio simply shows every page).
-            .also { o -> if (s.hiddenPages.isNotEmpty()) o.put("hiddenPages", JSONArray(s.hiddenPages.sorted())) }
-            .put("statusStyle", s.statusStyle.toJson())
-            .put("foldEffect", s.foldEffect).put("foldSnapshot", s.foldSnapshot).put("foldIntensity", s.foldIntensity.toDouble()).put("duet", s.duet.toJson()).put("stayAwakeOnFold", s.stayAwakeOnFold)
-            .put("panelBlur", s.panelBlur.toDouble()).put("notificationClock", s.notificationClock).put("groupNotifications", s.groupNotifications).put("notificationSections", s.notificationSections)
-            .put("searchCustomUrl", s.searchCustomUrl).put("standBy", s.standBy).put("standByCharging", s.standByCharging).put("standByTent", s.standByTent).put("standBy2", s.standBy2).put("spotlightHidden", JSONArray(s.spotlightHidden.toList())).put("searchEngine", s.searchEngine)
-            .put(SettingKeys.ISLAND_EVENTS_OFF, JSONArray(s.islandEventsOff.toList())).put("libraryCategories", s.libraryCategories).put("libraryWork", s.libraryWork).put("iconStyle", s.iconStyle.name).put("iconTint", s.iconTint)
-            .put("iconShape", s.iconShape.name).put("iconPack", s.iconPack ?: JSONObject.NULL).put("badgeStyle", s.badgeStyle.name).put("badgeColor", s.badgeColor.name).put("badgeLook", s.badgeLook.name).put("badgeSize", s.badgeSize.name).put("badgesWhenOpened", s.badgesWhenOpened)
-            .put("badgesSeen", JSONObject().apply { s.badgesSeen.forEach { (pkg, count) -> put(pkg, count) } }).put("searchPill", s.searchPill).put("homeStrip", s.homeStrip.key).put("swipeDownHome", s.swipeDownHome).put("messagesApp", s.messagesApp ?: JSONObject.NULL).put(SettingKeys.MESSAGES_AVOID_DOUBLE, s.messagesAvoidDouble)
-            .put(SettingKeys.ISLAND_ALERTS, s.islandAlerts).put(SettingKeys.ISLAND_ALERT_APPS_OFF, JSONArray(s.islandAlertAppsOff.toList())).put("ccControls", JSONArray(s.ccControls)).also { j -> s.ccLayout?.let { j.put("ccLayout", ccLayoutToJson(it)) } }
-            .put("ccSize", s.ccSize.name).put("ccCentered", s.ccCentered).put("ccLeft", s.ccLeft).put("ccLook", s.ccLook.name).also { s.ccOptions.writeTo(it) }.put("ncLayout", s.ncLayout.name)
-            // The old switch is kept, so a backup restored in an earlier Folio still opens the same way.
-            .put("ncSplit", s.ncLayout == NcLayout.FULL_SCREEN).put("shadeOverApps", s.shadeOverApps).put("shadePull", s.shadePull).put("shadePullTab", s.shadePullTab).put("pullTarget", s.pullTarget.name)
-            .put("widgetStacks", JSONObject().apply { s.widgetStacks.forEach { (slot, ids) -> put(slot.toString(), JSONArray(ids)) } })
-            .put("stackRotate", s.stackRotate).put("railActivitiesUnderStatus", s.railActivities).put("addNewAppsToHome", s.addNewAppsToHome)
-            .put("layoutHistory", s.layoutHistory).put("dockRecentDots", s.dockRecentDots)
-            .put("installedTweaks", JSONArray(s.installedTweaks.toList()))
-            .put("folderColumns", s.folderColumns).put("folderBackground", s.folderBackground.name)
-            .put("labelSize", s.labelSize.name).put("motionSpeed", s.motionSpeed.name).put("holdDelay", s.holdDelay.name).put("pageEffect", s.pageEffect.name)
-            .put("lastPageEffect", s.lastPageEffect.name)
-            .put("packagedEffects", JSONArray().apply { s.packagedEffects.forEach { put(it.toJson()) } })
-            .put("packagedEffectId", s.packagedEffectId ?: JSONObject.NULL)
-            .put("widgetGlass", s.widgetGlass.toDouble()).put("glassOutline", s.glassOutline.toDouble())
-            .put("focusModes", focusModesToJson(s.focusModes))
-            .put("activeFocus", s.activeFocus ?: "").put("leftPage", s.leftPage).put("todayUnfolded", s.todayUnfolded).put("unfoldedSeamlessGap", s.unfoldedSeamlessGap).put("todaySuggestions", s.todaySuggestions).put("systemWallpaper", s.systemWallpaper).put("homeInk", s.homeInk).put("tintedGlass", s.tintedGlass).put("glassTint", s.glassTint.toDouble()).put("reduceTransparency", s.reduceTransparency)
-            .put("roundedCorners", s.roundedCorners).put("cornerRadius", s.cornerRadius.toDouble())
-            .put("dimWallpaperDark", s.dimWallpaperDark).put("homeScrim", s.homeScrim).put("iconTintFromWallpaper", s.iconTintFromWallpaper)
-            .put("tintNotifications", s.tintNotifications).put("tintMedia", s.tintMedia).put("dockMagnify", s.dockMagnify).put("appPanels", s.appPanels).put("haptics", s.haptics).put("lockCover", s.lockCover)
-            .put("featureScopes", JSONObject().apply { s.featureScopes.forEach { (id, m) -> put(id, JSONObject(m as Map<*, *>)) } })
-            .put("tweakOptions", JSONObject().apply { s.tweakOptions.forEach { (id, m) -> put(id, JSONObject(m as Map<*, *>)) } }).put("notificationAppRow", s.notificationAppRow)
-            .put("pageScrub", s.pageScrub).put("reduceMotion", s.reduceMotion).put("wallpaperMotion", s.wallpaperMotion).put("liveIcons", s.liveIcons).put("liveIconLook", s.liveIconLook)
-            .put("triggerActions", JSONObject().apply { s.triggerActions.forEach { (k, v) -> put(k, v) } })
-            .put("todayWidgets", JSONArray().apply { s.todayWidgets.forEach { put(JSONObject().put("id", it.id).put("size", it.size.name)) } })
-            .put("folderColors", JSONObject().apply { s.folderColors.forEach { (id, c) -> put(id, c) } })
-            .put("folderSizes", JSONObject().apply { s.folderSizes.forEach { (id, sz) -> put(id, JSONObject().put("w", sz.width.toDouble()).put("h", sz.height.toDouble())) } })
-            .put("bigClockStyles", JSONObject().apply { s.bigClockStyles.forEach { (slot, st) ->
-                put(slot.toString(), JSONObject().put("mode", st.mode).put("customIndex", st.customIndex).put("weight", st.weight)
-                    .put("size", st.size.toDouble()).put("face", st.face).put("shadow", st.shadow).put("date", st.date)
-                    .put("showNext", st.showNext).put("align", st.align)
-                    .put("stacked", st.stacked).put("hours", st.hours).put("ampm", st.ampm)) } })
-            .put("iconStacks", JSONObject().apply { s.iconStacks.forEach { (id, apps) -> put(id, JSONArray(apps)) } })
-            .put("appNames", JSONObject().apply { s.appNames.forEach { (id, name) -> put(id, name) } })
-            .put("appIconStyles", appIconStylesToJson(s.appIconStyles))
-            // Only when there are some, so a save from before this existed keeps its shape.
-            .also { o -> if (s.iconActions.isNotEmpty()) o.put("iconActions", iconActionsToJson(s.iconActions)) }
-            .put("pageStyles", JSONObject().apply { s.pageStyles.forEach { (page, style) -> put(page.toString(), JSONObject().put("scale", style.iconScale.toDouble())
-                .apply { style.labels?.let { put("labels", it) } }) } })
-            .put(SettingKeys.DOCK_EVERYWHERE, s.dockEverywhere).put(SettingKeys.ISLAND_EVERYWHERE, s.islandEverywhere)
-            .put(SettingKeys.ISLAND_HIDE_FULL_SCREEN, s.islandHideFullScreen).put(SettingKeys.ISLAND_HIDE_LANDSCAPE, s.islandHideLandscape)
-            .also { o -> if (s.islandHideLandscapeInner) o.put(SettingKeys.ISLAND_HIDE_LANDSCAPE_INNER, true) }
-            .put(SettingKeys.BUTTON_BAR, s.buttonBar).put(SettingKeys.BUTTON_BAR_HEIGHT, s.buttonBarHeight.toDouble())
-            .put(SettingKeys.BUTTON_BAR_WIDTH, s.buttonBarWidth.toDouble()).put(SettingKeys.BUTTON_BAR_ANDROID_ORDER, s.buttonBarAndroidOrder)
-            .put(SettingKeys.BUTTON_BAR_LIGHT, s.buttonBarLight).put(SettingKeys.BUTTON_BAR_FADE, s.buttonBarFade)
-            .put("compact", preset(s.compact)).put("expanded", preset(s.expanded))
-            .also { o -> s.portrait?.let { o.put("portrait", preset(it)) } }
-            .put("homeRows", s.homeRows).put("homeFitCompact", s.homeFitCompact).put("homeFitExpanded", s.homeFitExpanded).put("homeFitUpright", s.homeFitUpright)
-            .also { o -> s.simple?.let { o.put("simple", it.toJson()) } }
+        commitSerializedState(s, serializeStatePayload(s))
+    }
+
+    private fun serializeStatePayload(s: LauncherState): JSONObject = encodeLauncherState(s)
+
+    private fun commitSerializedState(s: LauncherState, data: JSONObject) {
         val editor = prefs.edit()
         if (legacyRaw != null && sourceSchema == 2 && !prefs.contains("state_v2_backup"))
             editor.putString("state_v2_backup", legacyRaw)
@@ -1944,6 +2129,140 @@ private fun launcherIcon(drawable: Drawable): Bitmap {
  * Reads Folio's saved state (any schema it knows), upgrading older layouts. Throws when the saved text is damaged, so
  * the caller can keep it untouched and tell the user. [legacyRaw] is the pre-schema-2 payload, when there was one.
  */
+internal fun encodeLauncherState(s: LauncherState): JSONObject {
+    fun preset(p: LayoutPreset) = JSONObject().put("iconSize", p.iconSize).put("rowGap", p.rowGap)
+        .put("dockWidth", p.dockWidth).put("dockPosition", p.dockPosition).put("dockAlignToGrid", p.dockAlignToGrid)
+        .put("dockPlacement", p.dockPlacement.name).put("statusAlignToGrid", p.statusAlignToGrid).put("statusPosition", p.statusPosition)
+        .put("columnGap", p.columnGap).put("dockSpacing", p.dockSpacing).put("widgetScale", p.widgetScale).put("pageTop", p.pageTop).put("dockSize", p.dockSize).put("dockCentered", p.dockCentered).put("dockCompact", p.dockCompact)
+    val widgets = JSONArray().also { array -> s.widgetPlacements.forEach { w -> array.put(JSONObject()
+        .put("slot", w.slot).put("id", w.id).put("page", w.page).put("column", w.column).put("row", w.row)
+        .put("spanX", w.spanX).put("spanY", w.spanY)
+        .apply { if (w.offsetX != 0f) put("offsetX", w.offsetX.toDouble()); if (w.offsetY != 0f) put("offsetY", w.offsetY.toDouble()) }) } }
+    val folders = JSONArray().also { array -> s.folders.forEach { folder -> array.put(JSONObject()
+        .put("id", folder.id).put("title", folder.title).put("apps", JSONArray(folder.appIds))
+        .apply { if (folder.large) put("large", true) }) } }
+    val restores = JSONArray().also { array -> s.widgetRestores.forEach { restore -> array.put(JSONObject()
+        .put("slot", restore.slot).put("provider", restore.providerComponent).put("userSerial", restore.userSerial)
+        .put("title", restore.title).put("profileLabel", restore.profileLabel).put("work", restore.isWork)
+        .put("sourceScope", restore.sourceScope)) } }
+    val writtenSchema = stateSchemaFor(s)
+    val serializedLeading = if (writtenSchema < MORE_ROWS_10_SCHEMA) s.leadingSlots.take(LEGACY_HOME_CELLS_36) else s.leadingSlots
+    return JSONObject().put("schema", writtenSchema).put("pinned", JSONArray(s.order)).put("homeSlots", JSONArray(s.homeSlots))
+        .put("leadingSlots", JSONArray(serializedLeading)).put("dock", JSONArray(s.dock.take(STANDARD_DOCK_SLOTS)))
+        .put("widgets", widgets).put("labels", s.labels)
+        .put("folders", folders)
+        .put("restores", restores)
+        .put("googleSearch", s.googleSearch)
+        .put("verticalStatus", s.verticalStatus)
+        .also { o -> if (s.fullWidthRestore.isNotEmpty()) o.put("fullWidthRestore", JSONObject(s.fullWidthRestore)) }
+        .put(SettingKeys.LEFT_HANDED, s.leftHanded)
+        .put("hiddenApps", JSONArray(s.hiddenApps.toList()))
+        .put("island", s.island)
+        .put("folioPanels", s.folioPanels)
+        .put("minPages", s.minPages)
+        .also { o -> if (s.hiddenPages.isNotEmpty()) o.put("hiddenPages", JSONArray(s.hiddenPages.sorted())) }
+        .put("statusStyle", s.statusStyle.toJson())
+        .put("foldEffect", s.foldEffect).put("foldSnapshot", s.foldSnapshot).put("foldIntensity", s.foldIntensity.toDouble()).put("duet", s.duet.toJson()).put("stayAwakeOnFold", s.stayAwakeOnFold)
+        .put("panelBlur", s.panelBlur.toDouble()).put("notificationClock", s.notificationClock).put("groupNotifications", s.groupNotifications).put("notificationSections", s.notificationSections)
+        .put("searchCustomUrl", s.searchCustomUrl).put("standBy", s.standBy).put("standByCharging", s.standByCharging).put("standByTent", s.standByTent).put("standBy2", s.standBy2).put("spotlightHidden", JSONArray(s.spotlightHidden.toList())).put("searchEngine", s.searchEngine)
+        .put(SettingKeys.ISLAND_EVENTS_OFF, JSONArray(s.islandEventsOff.toList())).put("libraryCategories", s.libraryCategories).put("libraryWork", s.libraryWork).put("iconStyle", s.iconStyle.name).put("iconTint", s.iconTint)
+        .put("iconShape", s.iconShape.name).put("iconPack", s.iconPack ?: JSONObject.NULL).put("badgeStyle", s.badgeStyle.name).put("badgeColor", s.badgeColor.name).put("badgeLook", s.badgeLook.name).put("badgeSize", s.badgeSize.name).put("badgesWhenOpened", s.badgesWhenOpened)
+        .put("badgesSeen", JSONObject().apply { s.badgesSeen.forEach { (pkg, count) -> put(pkg, count) } }).put("searchPill", s.searchPill).put("homeStrip", s.homeStrip.key).put("swipeDownHome", s.swipeDownHome).put("messagesApp", s.messagesApp ?: JSONObject.NULL).put(SettingKeys.MESSAGES_AVOID_DOUBLE, s.messagesAvoidDouble)
+        .put(SettingKeys.ISLAND_ALERTS, s.islandAlerts).put(SettingKeys.ISLAND_ALERT_APPS_OFF, JSONArray(s.islandAlertAppsOff.toList())).put("ccControls", JSONArray(s.ccControls)).also { j -> s.ccLayout?.let { j.put("ccLayout", ccLayoutToJson(it)) } }
+        .put("ccSize", s.ccSize.name).put("ccCentered", s.ccCentered).put("ccLeft", s.ccLeft).put("ccLook", s.ccLook.name).also { s.ccOptions.writeTo(it) }.put("ncLayout", s.ncLayout.name)
+        .put("ncSplit", s.ncLayout == NcLayout.FULL_SCREEN).put("shadeOverApps", s.shadeOverApps).put("shadePull", s.shadePull).put("shadePullTab", s.shadePullTab).put("pullTarget", s.pullTarget.name)
+        .put("widgetStacks", JSONObject().apply { s.widgetStacks.forEach { (slot, ids) -> put(slot.toString(), JSONArray(ids)) } })
+        .put("stackRotate", s.stackRotate).put("railActivitiesUnderStatus", s.railActivities).put("addNewAppsToHome", s.addNewAppsToHome)
+        .put("layoutHistory", s.layoutHistory).put("dockRecentDots", s.dockRecentDots)
+        .put("installedTweaks", JSONArray(s.installedTweaks.toList()))
+        .put("folderColumns", s.folderColumns).put("folderBackground", s.folderBackground.name)
+        .put("labelSize", s.labelSize.name).put("motionSpeed", s.motionSpeed.name).put("holdDelay", s.holdDelay.name).put("pageEffect", s.pageEffect.name)
+        .put("lastPageEffect", s.lastPageEffect.name)
+        .put("packagedEffects", JSONArray().apply { s.packagedEffects.forEach { put(it.toJson()) } })
+        .put("packagedEffectId", s.packagedEffectId ?: JSONObject.NULL)
+        .put("widgetGlass", s.widgetGlass.toDouble()).put("glassOutline", s.glassOutline.toDouble())
+        .put("focusModes", focusModesToJson(s.focusModes))
+        .put("activeFocus", s.activeFocus ?: "").put("leftPage", s.leftPage).put("todayUnfolded", s.todayUnfolded).put("unfoldedSeamlessGap", s.unfoldedSeamlessGap).put("todaySuggestions", s.todaySuggestions).put("systemWallpaper", s.systemWallpaper).put("homeInk", s.homeInk).put("tintedGlass", s.tintedGlass).put("glassTint", s.glassTint.toDouble()).put("reduceTransparency", s.reduceTransparency)
+        .put("roundedCorners", s.roundedCorners).put("cornerRadius", s.cornerRadius.toDouble())
+        .put("dimWallpaperDark", s.dimWallpaperDark).put("homeScrim", s.homeScrim).put("iconTintFromWallpaper", s.iconTintFromWallpaper)
+        .put("tintNotifications", s.tintNotifications).put("tintMedia", s.tintMedia).put("dockMagnify", s.dockMagnify).put("appPanels", s.appPanels).put("haptics", s.haptics).put("lockCover", s.lockCover)
+        .put("featureScopes", JSONObject().apply { s.featureScopes.forEach { (id, m) -> put(id, JSONObject(m as Map<*, *>)) } })
+        .put("tweakOptions", JSONObject().apply { s.tweakOptions.forEach { (id, m) -> put(id, JSONObject(m as Map<*, *>)) } }).put("notificationAppRow", s.notificationAppRow)
+        .put("pageScrub", s.pageScrub).put("reduceMotion", s.reduceMotion).put("wallpaperMotion", s.wallpaperMotion).put("liveIcons", s.liveIcons).put("liveIconLook", s.liveIconLook)
+        .put("triggerActions", JSONObject().apply { s.triggerActions.forEach { (k, v) -> put(k, v) } })
+        .put("todayWidgets", JSONArray().apply { s.todayWidgets.forEach { put(JSONObject().put("id", it.id).put("size", it.size.name)) } })
+        .put("folderColors", JSONObject().apply { s.folderColors.forEach { (id, c) -> put(id, c) } })
+        .put("folderSizes", JSONObject().apply { s.folderSizes.forEach { (id, sz) -> put(id, JSONObject().put("w", sz.width.toDouble()).put("h", sz.height.toDouble())) } })
+        .put("bigClockStyles", JSONObject().apply { s.bigClockStyles.forEach { (slot, st) ->
+            put(slot.toString(), JSONObject().put("mode", st.mode).put("customIndex", st.customIndex).put("weight", st.weight)
+                .put("size", st.size.toDouble()).put("face", st.face).put("shadow", st.shadow).put("date", st.date)
+                .put("showNext", st.showNext).put("align", st.align)
+                .put("stacked", st.stacked).put("hours", st.hours).put("ampm", st.ampm)) } })
+        .put("iconStacks", JSONObject().apply { s.iconStacks.forEach { (id, apps) -> put(id, JSONArray(apps)) } })
+        .put("appNames", JSONObject().apply { s.appNames.forEach { (id, name) -> put(id, name) } })
+        .put("appIconStyles", appIconStylesToJson(s.appIconStyles))
+        .also { o -> if (s.iconActions.isNotEmpty()) o.put("iconActions", iconActionsToJson(s.iconActions)) }
+        .put("pageStyles", JSONObject().apply { s.pageStyles.forEach { (page, style) -> put(page.toString(), JSONObject().put("scale", style.iconScale.toDouble())
+            .apply { style.labels?.let { put("labels", it) } }) } })
+        .put(SettingKeys.DOCK_EVERYWHERE, s.dockEverywhere).put(SettingKeys.ISLAND_EVERYWHERE, s.islandEverywhere)
+        .put(SettingKeys.ISLAND_HIDE_FULL_SCREEN, s.islandHideFullScreen).put(SettingKeys.ISLAND_HIDE_LANDSCAPE, s.islandHideLandscape)
+        .also { o -> if (s.islandHideLandscapeInner) o.put(SettingKeys.ISLAND_HIDE_LANDSCAPE_INNER, true) }
+        .put(SettingKeys.BUTTON_BAR, s.buttonBar).put(SettingKeys.BUTTON_BAR_HEIGHT, s.buttonBarHeight.toDouble())
+        .put(SettingKeys.BUTTON_BAR_WIDTH, s.buttonBarWidth.toDouble()).put(SettingKeys.BUTTON_BAR_ANDROID_ORDER, s.buttonBarAndroidOrder)
+        .put(SettingKeys.BUTTON_BAR_LIGHT, s.buttonBarLight).put(SettingKeys.BUTTON_BAR_FADE, s.buttonBarFade)
+        .put("compact", preset(s.compact)).put("expanded", preset(s.expanded))
+        .also { o -> s.portrait?.let { o.put("portrait", preset(it)) } }
+        .put("homeRows", s.homeRows).put("homeFitCompact", s.homeFitCompact).put("homeFitExpanded", s.homeFitExpanded).put("homeFitUpright", s.homeFitUpright)
+        .put("liquidGlassLevel", s.liquidGlassLevel.toDouble()).put("dockScrollable", s.dockScrollable) // [FOLIO+]
+        .put("glassTransparency", s.glassTransparency.toDouble()) // [FOLIO+]
+        .put("glassBlur", s.glassBlur.toDouble()) // [FOLIO+]
+        .put("glassRefraction", s.glassRefraction.toDouble()) // [FOLIO+]
+        .put("glassColorSharpness", s.glassColorSharpness.toDouble()) // [FOLIO+]
+        .put("glassSpecularGloss", s.glassSpecularGloss.toDouble()) // [FOLIO+]
+        .put("glassTone", s.glassTone.name) // [FOLIO+]
+        .put("glassToneMode", s.glassToneMode.name) // [FOLIO+]
+        .put("appLibraryStyle", s.appLibraryStyle.name) // [FOLIO+]
+        .put("quickSwitcherEnabled", s.quickSwitcherEnabled) // [FOLIO+]
+        .put("glassSpecularTilt", s.glassSpecularTilt) // [FOLIO+]
+        .put("liquidRefractionEnabled", s.liquidRefractionEnabled) // [FOLIO+]
+        .put("glassFinish", s.glassFinish.name) // [FOLIO+]
+        .put("homePlacementMode", s.homePlacementMode.name) // [FOLIO+]
+        .also { o -> if (s.subgridItemOffsets.isNotEmpty()) o.put("subgridItemOffsets", HomePlacementMath.subgridToJson(s.subgridItemOffsets)) }
+        .also { o -> if (s.freeformPositions.isNotEmpty()) o.put("freeformPositions", HomePlacementMath.freeformToJson(s.freeformPositions)) }
+        .also { o ->
+            if (s.widgetStackOptions.isNotEmpty()) {
+                o.put("widgetStackOptions", JSONObject().apply {
+                    s.widgetStackOptions.forEach { (slot, opt) ->
+                        put(slot.toString(), JSONObject()
+                            .put("smartRotate", opt.smartRotate)
+                            .put("widgetSuggestions", opt.widgetSuggestions)
+                            .put("swipeAxis", opt.swipeAxis.name))
+                    }
+                })
+            }
+        }
+        .also { o -> if (!s.customCategories.isEmpty) o.put("customCategories", CustomCategoryLogic.toJson(s.customCategories)) }
+        .put("toneMode", s.glassToneMode.name)
+        .put("blurAmount", s.blurAmount.toDouble())
+        .put("tintAmount", s.tintAmount.toDouble())
+        .put("liquidAmount", s.liquidAmount.toDouble())
+        .put("gyroSpecularEnabled", s.gyroSpecularEnabled)
+        .put("subgridEnabled", s.subgridEnabled)
+        .put("bottomDockVerticalOffsetDp", s.bottomDockVerticalOffsetDp.toDouble())
+        .put("widgetFirstPage1", s.widgetFirstPage1)
+        .also { o ->
+            if (s.widgetFirstMigratedItemIds.isNotEmpty()) {
+                o.put("widgetFirstMigratedItemIds", JSONArray(s.widgetFirstMigratedItemIds.toList()))
+            }
+        }
+        .put("widgetFirstInsertedPage", s.widgetFirstInsertedPage)
+        .put("avoidTopDeadZone", s.avoidTopDeadZone)
+        .put("cornerCurvature", s.cornerCurvature.toDouble())
+        .put("clipIconPackShapes", s.clipIconPackShapes)
+        .put("pinchToLaunchpad", s.pinchToLaunchpad)
+        .also { o -> s.simple?.let { o.put("simple", it.toJson()) } }
+}
+
 internal fun decodeLauncherState(raw: String, legacyRaw: String?, dockMirror: String? = null): LauncherState {
     val j = JSONObject(raw)
     fun preset(key: String, default: LayoutPreset): LayoutPreset {
@@ -1965,21 +2284,30 @@ internal fun decodeLauncherState(raw: String, legacyRaw: String?, dockMirror: St
     val cells = j.optJSONArray("homeSlots").takeIf { j.optInt("schema", 1) >= 4 } ?: order
     val schema = j.optInt("schema", 1)
     require(schema <= STATE_SCHEMA) { "Unsupported saved-state schema $schema" }
-    // Schemas 6–8 saved 24-cell pages; the same cells keep their place on 36-cell pages (More rows).
+    // Schemas 6–8 saved 24-cell pages; schemas 9–11 saved 36-cell pages; schema 12+ saves 48-cell pages (8..10 rows).
     val legacyGrid = schema in 6..8
+    val legacyGrid36 = schema in 9 until MORE_ROWS_10_SCHEMA
     val rawSlots = List(cells.length()) { cells.optString(it).takeIf { id -> id.isNotBlank() && id != "null" } }
-        .let { if (legacyGrid) migrateLegacyHomeSlots(it) else it }
+        .let { when { legacyGrid -> migrateLegacyHomeSlots(it); legacyGrid36 -> migrateSlotsFrom36To48(it); else -> it } }
     val legacySlots = normalizeHomeSlots(rawSlots)
     val rawLeadingSlots = if (schema >= 8) {
         val leading = j.optJSONArray("leadingSlots") ?: error("Schema 8 requires a leading slot array")
-        val size = if (legacyGrid) LEGACY_HOME_CELLS else HOME_CELLS
+        val size = when {
+            legacyGrid -> LEGACY_HOME_CELLS
+            legacyGrid36 -> LEGACY_HOME_CELLS_36
+            else -> HOME_CELLS
+        }
         require(leading.length() == size)
         migrateLegacyLeadingSlots(List(size) { leading.optString(it).takeIf { id -> id.isNotBlank() && id != "null" } })
     } else List(HOME_CELLS) { null }
     val dockArray = j.optJSONArray("dock")
+    val decodedScrollable = if (j.has("dockScrollable")) j.optBoolean("dockScrollable", false) else j.length() == 0 // [FOLIO+]
+    val decodeDockMax = if (com.folioplus.fork.core.ForkFeatureFlags.SIDEBAR_CONTINUOUS_SCROLL_AND_CAPSULE &&
+        (decodedScrollable || !dockMirror.isNullOrBlank())
+    ) com.folioplus.fork.dock.MAX_SCROLLABLE_DOCK_SLOTS else MAX_DOCK_SLOTS
     // Four slots, or as many as were saved up to the most the dock holds; a damaged length can never be fewer than four.
-    val savedDock = List((dockArray?.length() ?: MIN_DOCK_SLOTS).coerceIn(MIN_DOCK_SLOTS, MAX_DOCK_SLOTS)) { dockArray?.optString(it)?.takeIf { it.isNotBlank() && it != "null" } }
-    val loadedDock = trimmedDock(mergeDockMirror(savedDock, dockMirror, (legacySlots + rawLeadingSlots).filterNotNull().toSet()))
+    val savedDock = List((dockArray?.length() ?: MIN_DOCK_SLOTS).coerceIn(MIN_DOCK_SLOTS, decodeDockMax)) { dockArray?.optString(it)?.takeIf { it.isNotBlank() && it != "null" } }
+    val loadedDock = trimmedDock(mergeDockMirror(savedDock, dockMirror, (legacySlots + rawLeadingSlots).filterNotNull().toSet()), decodeDockMax)
     val widgetArray = j.optJSONArray("widgets")
     val placements = if (schema >= 6) {
         require(widgetArray != null) { "Schema $schema requires a widget placement array" }
@@ -2022,7 +2350,12 @@ internal fun decodeLauncherState(raw: String, legacyRaw: String?, dockMirror: St
         List(array.length()) { index ->
             val item = array.getJSONObject(index)
             val apps = item.getJSONArray("apps")
-            FolderEntry(item.getString("id"), item.getString("title"), List(apps.length()) { apps.getString(it) })
+            FolderEntry(
+                id = item.getString("id"),
+                title = item.getString("title"),
+                appIds = List(apps.length()) { apps.getString(it) },
+                large = item.optBoolean("large", false),
+            )
         }.also { loaded ->
             require(loaded.map(FolderEntry::id).distinct().size == loaded.size)
             require(loaded.flatMap(FolderEntry::appIds).distinct().size == loaded.sumOf { it.appIds.size })
@@ -2230,11 +2563,90 @@ internal fun decodeLauncherState(raw: String, legacyRaw: String?, dockMirror: St
         // Automatic to anyone who wants the taller screens filled. A fresh install has no save at all (no schema), so it
         // starts on Automatic rather than on the four rows of a save it never had.
         homeRows = j.optInt("homeRows", if (j.has("schema") && j.optInt("schema", 1) in 1 until MORE_ROWS_SCHEMA) BASE_APP_ROWS else 0)
-            .takeIf { it == BASE_APP_ROWS } ?: 0,
+            .takeIf { it in BASE_APP_ROWS..MAX_APP_ROWS } ?: 0,
         homeFitCompact = j.optInt("homeFitCompact", 0).takeIf { it in BASE_APP_ROWS..MAX_APP_ROWS } ?: 0,
         homeFitExpanded = j.optInt("homeFitExpanded", 0).takeIf { it in BASE_APP_ROWS..MAX_APP_ROWS } ?: 0,
         homeFitUpright = j.optInt("homeFitUpright", 0).takeIf { it in BASE_APP_ROWS..MAX_APP_ROWS } ?: 0,
+        liquidGlassLevel = if (j.has("liquidGlassLevel")) { // [FOLIO+]
+            j.optDouble("liquidGlassLevel", com.folioplus.fork.glass.LiquidGlassLook.DEFAULT_LEVEL.toDouble())
+                .toFloat().takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: com.folioplus.fork.glass.LiquidGlassLook.DEFAULT_LEVEL
+        } else if (j.has("widgetGlass")) {
+            val legacyWidgetGlass = j.optDouble("widgetGlass", .26).toFloat()
+            if (kotlin.math.abs(legacyWidgetGlass - .26f) < .005f) {
+                com.folioplus.fork.glass.LiquidGlassLook.DEFAULT_LEVEL
+            } else {
+                com.folioplus.fork.glass.LiquidGlassLook.levelFromFrost(legacyWidgetGlass)
+            }
+        } else com.folioplus.fork.glass.LiquidGlassLook.DEFAULT_LEVEL,
+        dockScrollable = decodedScrollable,
+        glassSpecularTilt = j.optBoolean("glassSpecularTilt", true), // [FOLIO+]
         simple = j.optJSONObject("simple")?.let(SimpleSetup::fromJson))
+        .let { st ->
+            // Hydrate Step 6 5-slider optical glass config cleanly, preserving Step 5 legacy saves.
+            val legacyCfg = com.folioplus.fork.glass.OpticalGlassConfig.fromLegacyLevel(st.liquidGlassLevel)
+            fun optGlass(key: String, fallback: Float) =
+                if (j.has(key)) j.optDouble(key, fallback.toDouble()).toFloat().takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: fallback else fallback
+            val tone = j.optString("glassTone", "").let { name ->
+                com.folioplus.fork.glass.LiquidGlassTone.entries.firstOrNull { it.name == name }
+            } ?: com.folioplus.fork.glass.LiquidGlassTone.LIGHT
+            val toneMode = (j.optString("toneMode").takeIf { it.isNotBlank() } ?: j.optString("glassToneMode", "")).let { name ->
+                com.folioplus.fork.glass.LiquidGlassToneMode.entries.firstOrNull { it.name == name }
+            } ?: com.folioplus.fork.glass.LiquidGlassToneMode.AUTO
+            val libStyle = j.optString("appLibraryStyle", "").let { name ->
+                AppLibraryStyle.entries.firstOrNull { it.name == name }
+            } ?: AppLibraryStyle.IOS_CATEGORIES
+            val stackOpts = j.optJSONObject("widgetStackOptions")?.let { o ->
+                buildMap {
+                    o.keys().forEach { key ->
+                        val slot = key.toIntOrNull() ?: return@forEach
+                        val item = o.optJSONObject(key) ?: return@forEach
+                        put(
+                            slot,
+                            SmartStackOptions(
+                                smartRotate = item.optBoolean("smartRotate", st.stackRotate),
+                                widgetSuggestions = item.optBoolean("widgetSuggestions", false),
+                                swipeAxis = StackSwipeAxis.parse(item.optString("swipeAxis")),
+                            ),
+                        )
+                    }
+                }
+            } ?: emptyMap()
+            st.copy(
+                glassTransparency = optGlass("glassTransparency", legacyCfg.transparency),
+                glassBlur = optGlass("glassBlur", legacyCfg.blur),
+                glassRefraction = optGlass("glassRefraction", legacyCfg.refraction),
+                glassColorSharpness = optGlass("glassColorSharpness", legacyCfg.colorSharpness),
+                glassSpecularGloss = optGlass("glassSpecularGloss", legacyCfg.specularGloss),
+                glassTone = tone,
+                glassToneMode = toneMode,
+                appLibraryStyle = libStyle,
+                quickSwitcherEnabled = j.optBoolean("quickSwitcherEnabled", true),
+                liquidRefractionEnabled = j.optBoolean("liquidRefractionEnabled", true),
+                glassFinish = DuolioGlassFinish.parse(j.optString("glassFinish")),
+                homePlacementMode = HomePlacementMode.parse(j.optString("homePlacementMode")),
+                subgridItemOffsets = HomePlacementMath.subgridFromJson(j.optJSONObject("subgridItemOffsets")),
+                freeformPositions = HomePlacementMath.freeformFromJson(j.optJSONObject("freeformPositions")),
+                widgetStackOptions = stackOpts,
+                customCategories = CustomCategoryLogic.fromJson(j.optJSONObject("customCategories")),
+                blurAmount = optGlass("blurAmount", 0.25f),
+                tintAmount = optGlass("tintAmount", 0.28f),
+                liquidAmount = optGlass("liquidAmount", 0.65f),
+                gyroSpecularEnabled = j.optBoolean("gyroSpecularEnabled", true),
+                subgridEnabled = j.optBoolean("subgridEnabled", false),
+                bottomDockVerticalOffsetDp = if (j.has("bottomDockVerticalOffsetDp")) {
+                    j.optDouble("bottomDockVerticalOffsetDp", 8.0).toFloat().takeIf { it.isFinite() }?.coerceIn(0f, 48f) ?: 8f
+                } else 8f,
+                widgetFirstPage1 = j.optBoolean("widgetFirstPage1", false),
+                widgetFirstMigratedItemIds = j.optJSONArray("widgetFirstMigratedItemIds")?.let { arr ->
+                    (0 until arr.length()).mapNotNull { arr.optString(it).takeIf(String::isNotBlank) }.toSet()
+                } ?: emptySet(),
+                widgetFirstInsertedPage = j.optBoolean("widgetFirstInsertedPage", false),
+                avoidTopDeadZone = j.optBoolean("avoidTopDeadZone", false),
+                cornerCurvature = optGlass("cornerCurvature", 0.55f),
+                clipIconPackShapes = j.optBoolean("clipIconPackShapes", false),
+                pinchToLaunchpad = j.optBoolean("pinchToLaunchpad", true),
+            )
+        }
         .let { st ->
             val saved = j.optJSONArray("installedTweaks")
             when {

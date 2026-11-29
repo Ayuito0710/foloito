@@ -112,6 +112,10 @@ internal class EverywhereOverlay(private val service: AccessibilityService) {
     private var island: ComposeView? = null
     private var buttons: ComposeView? = null
     private var crackgate: ComposeView? = null
+    private var triggerGuide: ComposeView? = null // [FOLIO+]
+    private var triggerGuideConfig: com.folioplus.fork.overlay.TopTriggerConfig? = null // [FOLIO+]
+    private var triggerGuideParams: WindowManager.LayoutParams? = null // [FOLIO+]
+    private var caffeineView: View? = null // [FOLIO+]
     private var buttonSettings: ButtonBarSettings? = null
     private var buttonParams: WindowManager.LayoutParams? = null
     private val dockOpen = MutableStateFlow(false)
@@ -122,12 +126,18 @@ internal class EverywhereOverlay(private val service: AccessibilityService) {
         val reduceMotion: Boolean = false, val shadePull: Boolean = false, val shadeOverApps: Boolean = false, val folioPanels: Boolean = true,
         val pullTarget: PullTarget = PullTarget.BOTH, val crackgate: Boolean = false, val shadePullTab: Boolean = true,
         /** Home's Dock › Size for the phone-sized and the large-screen layouts; the one for the screen it is drawn on is used. */
-        val dockSizeCompact: Float = 1f, val dockSizeExpanded: Float = 1f)
+        val dockSizeCompact: Float = 1f, val dockSizeExpanded: Float = 1f,
+        val topTrigger: com.folioplus.fork.overlay.TopTriggerConfig = com.folioplus.fork.overlay.TopTriggerConfig()) // [FOLIO+]
     /** Buttons in Every App (Settings › Dynamic Island › In Every App). */
     internal data class ButtonBarSettings(val on: Boolean = false, val height: Float = 52f, val width: Float = .5f,
         val androidOrder: Boolean = false, val light: Boolean = false, val fade: Boolean = true)
     private val settings = MutableStateFlow(readSettings())
     private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (com.folioplus.fork.overlay.TopTriggerStore.isTriggerKey(key)) { // [FOLIO+]
+            settings.value = readSettings()
+            sync()
+            return@OnSharedPreferenceChangeListener
+        }
         if (key != SettingKeys.STATE) return@OnSharedPreferenceChangeListener
         val next = readSettings()
         if (next == settings.value) return@OnSharedPreferenceChangeListener // layout saves don't touch overlays
@@ -161,6 +171,8 @@ internal class EverywhereOverlay(private val service: AccessibilityService) {
         prefs.registerOnSharedPreferenceChangeListener(prefListener)
         // Going Home takes the user away from whatever the panels were drawn over, so they go too.
         foregroundJob = scope.launch { FolioForeground.visible.collect { sync(); if (it) removeShade() } }
+        scope.launch { com.folioplus.fork.overlay.TopTriggerStore.version.collect { settings.value = readSettings(); sync() } } // [FOLIO+]
+        scope.launch { com.folioplus.fork.controlcenter.CaffeineController.state.collect { syncCaffeineView(it.active) } } // [FOLIO+]
         // The Crackgate joke: CrackgateOwner decides when it is up, this only draws it (and a window that is already up stays across a restart of the overlay).
         scope.launch { CrackgateOwner.shown.collect { showCrackgate(it) } }
         scope.launch { islandExpanded.collect { islandContent.value?.let { c -> resizeIsland(c) } } }
@@ -188,7 +200,7 @@ internal class EverywhereOverlay(private val service: AccessibilityService) {
         prefs.unregisterOnSharedPreferenceChangeListener(prefListener)
         scopeJob.cancel()
         fullScreenJob?.cancel(); fullScreenJob = null
-        removeHandle(); removeDock(); removeIsland(); removeButtons(); removeShade(); pullStrip.remove(); pullTabs.remove()
+        removeHandle(); removeDock(); removeIsland(); removeButtons(); removeShade(); pullStrip.remove(); pullTabs.remove(); removeTriggerGuide(); syncCaffeineView(false) // [FOLIO+]
         CrackgateOwner.stop(); removeCrackgate()
         IslandEvents.release()
         recordingWatch.stop(wm)
@@ -196,7 +208,7 @@ internal class EverywhereOverlay(private val service: AccessibilityService) {
     }
 
     // The Crackgate window is left alone here on purpose: it is MATCH_PARENT, so it follows the display, and recreating it would fade it in again and replay its changes.
-    fun onConfigurationChanged() { removeHandle(); removeIsland(); removeButtons(); removeShade(); pullStrip.remove(); pullTabs.remove(); sync() }
+    fun onConfigurationChanged() { removeHandle(); removeIsland(); removeButtons(); removeShade(); pullStrip.remove(); pullTabs.remove(); removeTriggerGuide(); sync() } // [FOLIO+]
 
     /**
      * Draws the Crackgate joke over whatever is on screen, or takes it down for null. The window is click-through (not touchable, not focusable),
@@ -276,7 +288,10 @@ internal class EverywhereOverlay(private val service: AccessibilityService) {
             j.optBoolean("shadePull", false), j.optBoolean("shadeOverApps", false), j.optBoolean("folioPanels", true),
             pullTargetFrom(j.optString("pullTarget").ifEmpty { null }),
             crackgate = j.optJSONObject("duet")?.optBoolean("crackgate", false) == true, shadePullTab = j.optBoolean("shadePullTab", true),
-            dockSizeCompact = sizeCompact, dockSizeExpanded = sizeExpanded)
+            dockSizeCompact = sizeCompact, dockSizeExpanded = sizeExpanded,
+            topTrigger = if (com.folioplus.fork.core.ForkFeatureFlags.TOP_TRIGGER_CUSTOM_ZONE) {
+                com.folioplus.fork.overlay.TopTriggerStore.load(service)
+            } else com.folioplus.fork.overlay.TopTriggerConfig()) // [FOLIO+]
     }.getOrDefault(Settings(false, false, false, emptyList()))
 
     private fun sync() {
@@ -290,12 +305,22 @@ internal class EverywhereOverlay(private val service: AccessibilityService) {
         }
         val content = islandContent.value
         val islandWanted = s.islandEverywhere && !home && content != null
-        val pullPossible = pullStripWanted(s.shadePull, s.shadeOverApps, s.folioPanels, SafeMode.active, home, false)
+        val customActive = com.folioplus.fork.core.ForkFeatureFlags.TOP_TRIGGER_CUSTOM_ZONE
+        val effectivePullOn = if (!s.folioPanels && s.topTrigger.applyOverAppsWithoutPanels) true else s.shadePull
+        val pullPossible = pullStripActiveForOverApps(
+            pullOn = effectivePullOn,
+            overApps = s.shadeOverApps,
+            panelsOn = s.folioPanels,
+            customOverAppsWithoutPanels = s.topTrigger.applyOverAppsWithoutPanels,
+            safeMode = SafeMode.active,
+            folioInFront = home,
+            fullScreen = false,
+        )
         watchFullScreen(!home && (s.buttons.on || (islandWanted && s.islandHideFullScreen) || pullPossible))
         val stripJoins = pullPossible && !fullScreen && !pullStrip.showing
-        if (pullPossible && !fullScreen) pullStrip.add() else pullStrip.remove()
+        if (pullPossible && !fullScreen) pullStrip.showOrUpdate(s.topTrigger) else pullStrip.remove() // [FOLIO+]
         // Where the app is full screen the system keeps the swipe from the top, so two small tabs stand in for the strip.
-        if (pullTabWanted(pullPossible, s.shadePullTab, fullScreen)) pullTabs.add() else pullTabs.remove()
+        if (pullTabWanted(pullPossible && s.folioPanels, s.shadePullTab, fullScreen)) pullTabs.add() else pullTabs.remove()
         if (s.dockEverywhere && !home) addHandle(s.leftHanded) else { removeHandle(); removeDock() }
         // The bar presses the same buttons the system's does, so it steps aside where the system's bar does.
         if (s.buttons.on && !home && !fullScreen) addButtons(s.buttons) else removeButtons()
@@ -303,6 +328,73 @@ internal class EverywhereOverlay(private val service: AccessibilityService) {
         // The newest window is on top: a strip added over a standing island would take its taps, so the island goes back above it.
         if (stripJoins) removeIsland()
         if (islandWanted && !stepAside) { addIsland(); resizeIsland(content!!) } else removeIsland()
+        // When PullStrip itself draws the active strip preview, render full-width guide (with corner caps) cleanly only if preview is ON.
+        syncTriggerGuide(customActive && pullPossible && !fullScreen && s.topTrigger.showPreviewGuide, s.topTrigger) // [FOLIO+]
+    }
+
+    private fun syncTriggerGuide(show: Boolean, cfg: com.folioplus.fork.overlay.TopTriggerConfig) { // [FOLIO+]
+        if (!show || !com.folioplus.fork.core.ForkFeatureFlags.TOP_TRIGGER_CUSTOM_ZONE) { removeTriggerGuide(); return }
+        val targetH = com.folioplus.fork.overlay.TopTriggerZone.stripHeightPx(cfg, density)
+        val existing = triggerGuide
+        val lp = triggerGuideParams
+        if (existing != null && lp != null) {
+            if (lp.height != targetH) {
+                lp.height = targetH
+                runCatching { wm.updateViewLayout(existing, lp) }
+            }
+            if (triggerGuideConfig != cfg) {
+                triggerGuideConfig = cfg
+                existing.setContent { com.folioplus.fork.overlay.TopTriggerBoundaryGuideOverlay(cfg) }
+            }
+            return
+        }
+        triggerGuideConfig = cfg
+        val view = ComposeView(service).apply {
+            setViewTreeLifecycleOwner(owner); setViewTreeSavedStateRegistryOwner(owner)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            setContent { com.folioplus.fork.overlay.TopTriggerBoundaryGuideOverlay(cfg) }
+        }
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            targetH,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        }
+        if (runCatching { wm.addView(view, params) }.isSuccess) {
+            triggerGuide = view
+            triggerGuideParams = params
+        }
+    }
+
+    private fun removeTriggerGuide() {
+        triggerGuide?.let { runCatching { wm.removeView(it) } }
+        triggerGuide = null
+        triggerGuideParams = null
+        triggerGuideConfig = null
+    }
+
+    private fun syncCaffeineView(active: Boolean) { // [FOLIO+]
+        if (!active) {
+            caffeineView?.let { runCatching { wm.removeView(it) } }
+            caffeineView = null
+            return
+        }
+        if (caffeineView != null) return
+        val view = View(service).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
+        val params = WindowManager.LayoutParams(
+            1,
+            1,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+            PixelFormat.TRANSLUCENT,
+        ).apply { gravity = Gravity.TOP or Gravity.START }
+        runCatching { wm.addView(view, params); caffeineView = view }
     }
 
     // ---- Folio's panels over other apps ------------------------------------------------------
@@ -377,6 +469,11 @@ internal class EverywhereOverlay(private val service: AccessibilityService) {
                     CompositionLocalProvider(LocalShadeOverApps provides true, LocalShadeReply provides { item -> replyFromShade(item) }, LocalDeviceStatus provides status,
                         LocalReduceMotion provides reduceMotion, LocalShadeBackdropBlur provides (shadeBlurPx > 0), LocalShadeBackdropImage provides shadeBackdrop.collectAsStateWithLifecycle().value, LocalWallpaperTone provides wallpaperTone,
                         LocalTintOptions provides (look?.let { tintOptionsFor(it, wide) } ?: TintOptions()),
+                        com.folioplus.fork.glass.LocalLiquidGlassLook provides com.folioplus.fork.glass.LiquidGlassLook.resolve( // [FOLIO+]
+                            level = look?.liquidGlassLevel ?: com.folioplus.fork.glass.LiquidGlassLook.DEFAULT_LEVEL,
+                            onLight = wallpaperTone.prefersDarkText,
+                            solid = look?.reduceTransparency == true,
+                        ),
                         LocalGlassLook provides (look?.let { GlassLook(it.widgetGlass, it.glassOutline) } ?: GlassLook())) {
                         TopPanels(current, { progress }, status, onClose = { closeShade() },
                             // "Android notifications" and the like ask for the phone's own shade: ours closes while it opens.
@@ -491,8 +588,11 @@ internal class EverywhereOverlay(private val service: AccessibilityService) {
 
     /** A pull on the strip or on one of the tabs: Folio's panel, or the phone's own, by the choice made in Settings. */
     private fun pullFromEdge(panel: ShadePanel) {
-        // The choice is read now, at the pull, so changing it needs no restart. A panel that is not Folio's here is the phone's own.
-        if (!pullOpensFolio(panel, settings.value.pullTarget)) { SystemShadeAccessibilityService.open(service, panel); return }
+        // When Folio's own panels are disabled, over-apps top strip opens Android's native shade directly (#Track B4).
+        if (!settings.value.folioPanels || !pullOpensFolio(panel, settings.value.pullTarget)) {
+            SystemShadeAccessibilityService.open(service, panel)
+            return
+        }
         // Through the same transparent entry a shortcut uses: a shade opened with an activity of ours in front gets the blur behind it,
         // and one opened from the service alone did not on the Android 17 emulator (the blur layer stayed invisible).
         val entry = if (panel == ShadePanel.NOTIFICATIONS) ShadeShortcutNotifications::class.java else ShadeShortcutQuickSettings::class.java

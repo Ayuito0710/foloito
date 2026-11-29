@@ -9,34 +9,39 @@ plugins {
     id("androidx.baselineprofile")
 }
 
-val releaseSigningVariables = listOf(
-    "FOLIO_RELEASE_STORE_FILE",
-    "FOLIO_RELEASE_STORE_PASSWORD",
-    "FOLIO_RELEASE_KEY_ALIAS",
-    "FOLIO_RELEASE_KEY_PASSWORD",
+val releaseSigningSuffixes = listOf(
+    "STORE_FILE",
+    "STORE_PASSWORD",
+    "KEY_ALIAS",
+    "KEY_PASSWORD",
 )
-val releaseSigningValues = releaseSigningVariables.associateWith { name ->
-    System.getenv(name)?.takeIf { it.isNotBlank() }
+val useDuolioSigningPrefix = releaseSigningSuffixes.any { suffix ->
+    !System.getenv("DUOLIO_RELEASE_$suffix").isNullOrBlank()
 }
-val suppliedReleaseSigningVariables = releaseSigningValues.filterValues { it != null }.keys
-check(suppliedReleaseSigningVariables.isEmpty() || suppliedReleaseSigningVariables.size == releaseSigningVariables.size) {
-    val missing = releaseSigningVariables.filterNot(suppliedReleaseSigningVariables::contains)
-    "Release signing is only configured when all four FOLIO_RELEASE_* variables are set. Missing: ${missing.joinToString()}"
+val releaseSigningPrefix = if (useDuolioSigningPrefix) "DUOLIO_RELEASE_" else "FOLIO_RELEASE_"
+val releaseSigningValues = releaseSigningSuffixes.associateWith { suffix ->
+    System.getenv("$releaseSigningPrefix$suffix")?.takeIf { it.isNotBlank() }
+}
+val suppliedReleaseSigning = releaseSigningValues.filterValues { it != null }.keys
+check(suppliedReleaseSigning.isEmpty() || suppliedReleaseSigning.size == releaseSigningSuffixes.size) {
+    val missing = releaseSigningSuffixes.filterNot(suppliedReleaseSigning::contains).map { "$releaseSigningPrefix$it" }
+    "Release signing is only configured when all four ${releaseSigningPrefix}* variables are set. Missing: ${missing.joinToString()}"
 }
 
-val releaseStoreFile = releaseSigningValues["FOLIO_RELEASE_STORE_FILE"]?.let { configuredPath ->
+val releaseStoreFile = releaseSigningValues["STORE_FILE"]?.let { configuredPath ->
     rootProject.file(configuredPath).canonicalFile.also { storeFile ->
         val repositoryRoot = rootProject.projectDir.canonicalFile.toPath()
         check(!storeFile.toPath().startsWith(repositoryRoot)) {
-            "FOLIO_RELEASE_STORE_FILE must point outside the repository."
+            "${releaseSigningPrefix}STORE_FILE must point outside the repository."
         }
         check(storeFile.isFile && storeFile.canRead()) {
-            "FOLIO_RELEASE_STORE_FILE does not point to a readable file."
+            "${releaseSigningPrefix}STORE_FILE does not point to a readable file."
         }
     }
 }
 
-val folioVersion = "0.7.0-beta.6"
+val upstreamFolioVersion = "0.7.0-beta.6"
+val folioVersion = "0.24"
 
 // Bundle the changelog so Folio can show What's New after an update.
 val bundleChangelog = tasks.register<Copy>("bundleChangelog") {
@@ -128,6 +133,9 @@ baselineProfile {
  * locally signed build of the same id can't update. A profile is a list of classes and methods, so recording it
  * under another id changes nothing about what ends up in the release APK.
  */
+val forkAppName = "Duolio"
+val forkApplicationId = "com.duolio.launcher"
+
 androidComponents {
     onVariants { variant ->
         // Only the two Folio Dev build types get dev-build.json; a release build never sees the folder. Registered through the
@@ -136,7 +144,7 @@ androidComponents {
             variant.sources.assets?.addGeneratedSourceDirectory(generateDevBuildInfo, DevBuildInfoTask::outputDir)
         }
         if (variant.buildType == "nonMinifiedRelease" || variant.buildType == "benchmarkRelease") {
-            variant.applicationId.set("com.mccal.folio.profile")
+            variant.applicationId.set("$forkApplicationId.profile")
         }
     }
 }
@@ -145,7 +153,8 @@ android {
     namespace = "com.mccal.folio"
     compileSdk = 37
     defaultConfig {
-        applicationId = "com.mccal.folio"
+        applicationId = forkApplicationId
+        resValue("string", "app_name", forkAppName)
         minSdk = 31
         targetSdk = 36
         // Semantic version; see CHANGELOG.md and docs/adr/0007-release-trains.md.
@@ -156,12 +165,16 @@ android {
         // SoftwareUpdate.isNewer orders by the version name. Codes only ever rise, so the older formula's 607 is
         // still below this one's 6070.
         versionName = folioVersion
-        versionCode = folioVersion.substringBefore('-').split('.').map(String::toInt).let { parts ->
-            require(parts.size in 3..4) { "folioVersion needs MAJOR.MINOR.PATCH, and may add .HOTFIX: was $folioVersion" }
-            val hotfix = parts.getOrElse(3) { 0 }
-            // 9 is reserved for a rollback build (REL-34), so a hotfix runs 1 to 8.
-            require(hotfix in 1..8 || parts.size == 3) { "the hotfix digit runs 1 to 8: was $folioVersion" }
-            (parts[0] * 10000 + parts[1] * 100 + parts[2]) * 10 + hotfix
+        versionCode = if (folioVersion == "0.24") {
+            102024
+        } else {
+            folioVersion.substringBefore('-').split('.').map(String::toInt).let { parts ->
+                require(parts.size in 3..4) { "folioVersion needs MAJOR.MINOR.PATCH, and may add .HOTFIX: was $folioVersion" }
+                val hotfix = parts.getOrElse(3) { 0 }
+                // 9 is reserved for a rollback build (REL-34), so a hotfix runs 1 to 8.
+                require(hotfix in 1..8 || parts.size == 3) { "the hotfix digit runs 1 to 8: was $folioVersion" }
+                (parts[0] * 10000 + parts[1] * 100 + parts[2]) * 10 + hotfix
+            }
         }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -169,9 +182,9 @@ android {
         if (releaseStoreFile != null) {
             create("release") {
                 storeFile = releaseStoreFile
-                storePassword = releaseSigningValues.getValue("FOLIO_RELEASE_STORE_PASSWORD")
-                keyAlias = releaseSigningValues.getValue("FOLIO_RELEASE_KEY_ALIAS")
-                keyPassword = releaseSigningValues.getValue("FOLIO_RELEASE_KEY_PASSWORD")
+                storePassword = releaseSigningValues.getValue("STORE_PASSWORD")
+                keyAlias = releaseSigningValues.getValue("KEY_ALIAS")
+                keyPassword = releaseSigningValues.getValue("KEY_PASSWORD")
             }
         }
     }
@@ -184,7 +197,7 @@ android {
                 "proguard-rules.pro",
             )
             if (releaseStoreFile != null) signingConfig = signingConfigs.getByName("release")
-            manifestPlaceholders["appLabel"] = "Folio"
+            manifestPlaceholders["appLabel"] = "@string/app_name"
         }
         // Optimized like release (R8, no debuggable JIT slowdown) but signed with the local debug key, so it
         // installs over a debug build and keeps Folio's data. Use this to judge real smoothness on the phone.
@@ -192,16 +205,18 @@ android {
             initWith(getByName("release"))
             signingConfig = signingConfigs.getByName("debug")
             matchingFallbacks += "release"
-            // Its own app ("Folio Dev") so test builds install next to the signed release instead of over it.
+            // Its own app ("Folio+ Dev") so test builds install next to the signed release instead of over it.
             applicationIdSuffix = ".dev"
-            manifestPlaceholders["appLabel"] = "Folio Dev"
+            resValue("string", "app_name", "$forkAppName Dev")
+            manifestPlaceholders["appLabel"] = "@string/app_name"
         }
-        // Same app id as "fast", so one build installs over the other and Folio Dev keeps its layout and settings.
+        // Same app id as "fast", so one build installs over the other and Folio+ Dev keeps its layout and settings.
         // Only the name differs, because that is the one place you can tell them apart on the phone, and it matters:
         // a debug build is far slower, so frame numbers taken on one mean nothing next to numbers from the other.
         getByName("debug") {
             applicationIdSuffix = ".dev"
-            manifestPlaceholders["appLabel"] = "Folio Debug"
+            resValue("string", "app_name", "$forkAppName Debug")
+            manifestPlaceholders["appLabel"] = "@string/app_name"
         }
     }
     // "fast" uses release's no-op tracing/diagnostic sources.
@@ -214,7 +229,7 @@ android {
             assets.srcDir(layout.buildDirectory.dir("generated/market").get().asFile)
         }
     }
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; resValues = true } // [FOLIO+]
     // Robolectric needs the app's resources and manifest in unit tests.
     testOptions.unitTests.isIncludeAndroidResources = true
     // The Mockup Lab parity tests find the lab's own clone through this (MockupLab in the unit tests says more).
@@ -244,6 +259,7 @@ dependencies {
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
+    implementation("com.github.styropyr0:PrismalAGSL:1.0.7")
     // Images from sources the user added (Apache-2.0). Only coil3 core and the Compose binding: the bytes come from
     // Folio's own HTTPS client, so there is no second network stack in the APK and no second set of rules.
     implementation("io.coil-kt.coil3:coil-compose:3.2.0")

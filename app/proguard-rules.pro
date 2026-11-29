@@ -24,3 +24,11 @@
 -keepclassmembers,allowobfuscation,allowshrinking class com.mccal.folio.LauncherModelKt {
     com.mccal.folio.LauncherState withSolidGlass(com.mccal.folio.LauncherState);
 }
+
+# Strip verbose/debug/info logs cleanly in Release builds while retaining w/e for genuine errors (#Step 5 Pillar 3).
+-assumenosideeffects class android.util.Log {
+    public static boolean isLoggable(java.lang.String, int);
+    public static int v(...);
+    public static int d(...);
+    public static int i(...);
+}

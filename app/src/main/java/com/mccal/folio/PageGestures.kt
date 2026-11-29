@@ -86,10 +86,12 @@ internal fun releasePage(position: Float, anchor: Int, count: Int, velocity: Flo
 
 /** iOS-style: pull down from the top-left for notifications, top-right for quick settings;
  * a downward swipe that starts lower on Home opens search. */
-internal fun shadePanelForStart(startX: Float, startY: Float, width: Float, topZone: Float): ShadePanel =
+internal fun shadePanelForStart(startX: Float, startY: Float, width: Float, topZone: Float, splitFraction: Float = 0.5f): ShadePanel = // [FOLIO+]
     when {
         startY >= topZone -> ShadePanel.SEARCH
-        startX < width / 2f -> ShadePanel.NOTIFICATIONS
+        splitFraction <= 0f -> ShadePanel.QUICK_SETTINGS
+        splitFraction >= 1f -> ShadePanel.NOTIFICATIONS
+        startX < width * splitFraction -> ShadePanel.NOTIFICATIONS
         else -> ShadePanel.QUICK_SETTINGS
     }
 
@@ -109,6 +111,10 @@ internal fun Modifier.onePageGestures(
     onLeadingOverscroll: (() -> Unit)? = null,
     /** New motion: whether the first page stretches past its edge (not while Discover opens from there). */
     leadingStretch: Boolean = true,
+    topSplitFraction: Float = 0.5f, // [FOLIO+]
+    topTriggerConfig: com.folioplus.fork.overlay.TopTriggerConfig? = null, // [FOLIO+]
+    rootOriginProvider: () -> Offset = { Offset.Zero }, // [FOLIO+]
+    rootWidthPxProvider: () -> Float = { 0f }, // [FOLIO+]
 ) : Modifier {
     val currentEnabled by rememberUpdatedState(enabled)
     val currentCanStartDownwardSwipe by rememberUpdatedState(canStartDownwardSwipe)
@@ -116,6 +122,10 @@ internal fun Modifier.onePageGestures(
     val currentDownwardSwipe by rememberUpdatedState(onDownwardSwipe)
     val currentLeadingOverscroll by rememberUpdatedState(onLeadingOverscroll)
     val currentLeadingStretch by rememberUpdatedState(leadingStretch)
+    val currentTopSplitFraction by rememberUpdatedState(topSplitFraction) // [FOLIO+]
+    val currentTopTriggerConfig by rememberUpdatedState(topTriggerConfig) // [FOLIO+]
+    val currentRootOrigin by rememberUpdatedState(rootOriginProvider) // [FOLIO+]
+    val currentRootWidth by rememberUpdatedState(rootWidthPxProvider) // [FOLIO+]
     // New motion's pager feel: catching a settling page is feedback, so it stays under Reduce Motion; the rubber band
     // and the overshoot are spatial, so Reduce Motion keeps today's hard stop.
     val currentCatch by rememberUpdatedState(FolioMotion.v2)
@@ -184,13 +194,41 @@ internal fun Modifier.onePageGestures(
                                     // A terminal release can preserve meaningful travel after a
                                     // blocked frame dropped every MOVE. It can page horizontally,
                                     // but must not trigger a vertical system action on finger-up.
-                                    val openDownward = change.pressed && distance.y > 0f && currentDownwardSwipe != null &&
-                                        currentCanStartDownwardSwipe(down.position)
+                                    val cfg = currentTopTriggerConfig
+                                    val triggerHit = if (cfg != null) {
+                                        val origin = currentRootOrigin()
+                                        val fullWidthPx = currentRootWidth().takeIf { it > 0f } ?: size.width.toFloat()
+                                        com.folioplus.fork.overlay.TopTriggerZone.evaluateTopTrigger(
+                                            xPx = down.position.x + origin.x,
+                                            yPx = down.position.y + origin.y,
+                                            widthPx = fullWidthPx,
+                                            density = density,
+                                            config = cfg,
+                                        )
+                                    } else null
+                                    val resolvedPanel = when (triggerHit) {
+                                        is com.folioplus.fork.overlay.TopTriggerHit.Panel ->
+                                            if (change.pressed && distance.y > 0f && currentDownwardSwipe != null) triggerHit.panel else null
+                                        com.folioplus.fork.overlay.TopTriggerHit.CornerExcluded -> null
+                                        com.folioplus.fork.overlay.TopTriggerHit.BelowStrip ->
+                                            if (change.pressed && distance.y > 0f && currentDownwardSwipe != null &&
+                                                currentCanStartDownwardSwipe(down.position)) ShadePanel.SEARCH else null
+                                        null -> if (change.pressed && distance.y > 0f && currentDownwardSwipe != null &&
+                                            currentCanStartDownwardSwipe(down.position)) {
+                                            shadePanelForStart(
+                                                down.position.x,
+                                                down.position.y,
+                                                size.width.toFloat(),
+                                                maxOf(size.height * .18f, 120.dp.toPx()),
+                                                currentTopSplitFraction,
+                                            )
+                                        } else null
+                                    }
+                                    val openDownward = resolvedPanel != null
                                     cancelReason = if (openDownward) "downward_action" else "vertical_axis"
-                                    if (openDownward) {
+                                    if (resolvedPanel != null) {
                                         change.consume()
-                                        currentDownwardSwipe?.invoke(shadePanelForStart(down.position.x, down.position.y, size.width.toFloat(),
-                                            maxOf(size.height * .18f, 120.dp.toPx())))
+                                        currentDownwardSwipe?.invoke(resolvedPanel) // [FOLIO+]
                                     }
                                     break
                                 }

@@ -25,12 +25,21 @@ internal object SystemBridge {
     /** Calls that ran or fell back since Folio started. Held in memory only: no content, cleared when Folio closes. */
     @Synchronized fun recentCalls(): List<AuditEvent> = recent.toList().asReversed()
     @Synchronized private fun record(e: AuditEvent) { recent.addLast(e); while (recent.size > RECENT) recent.removeFirst() }
+    internal fun recordAudit(e: AuditEvent) = record(e) // [FOLIO+]
 
     fun broker(context: Context): CapabilityBroker {
         val app = context.applicationContext
+        val rootProviders = buildList { // [FOLIO+]
+            if (com.folioplus.fork.core.ForkFeatureFlags.ROOT_SYSTEM_BRIDGE) {
+                add(com.folioplus.fork.root.RootSystemBridgeProvider(app))
+            }
+            if (com.folioplus.fork.core.ForkFeatureFlags.SIDEBAR_CONTINUOUS_SCROLL_AND_CAPSULE) {
+                add(com.folioplus.fork.status.StatusModulesProvider(app))
+            }
+        }
         return CapabilityBroker(
             providers = { listOf(HingeSensorProvider(app), NotificationAccessProvider(app), AccessibilityProvider(), RootHingeProvider { RootHingeStore.state(app) }, SecureSettingsGrantProvider { SecureSettingsGrant.isGranted(app) },
-                AirPodsBatteryProvider({ FeatureGate.AIRPODS_ROOT.isOpen(app) }) { RootHingeStore.state(app) }) },
+                AirPodsBatteryProvider({ FeatureGate.AIRPODS_ROOT.isOpen(app) }) { RootHingeStore.state(app) }) + rootProviders },
             integrationOff = { isOff(app) },
             safeMode = { SafeMode.active },
             audit = ::record,

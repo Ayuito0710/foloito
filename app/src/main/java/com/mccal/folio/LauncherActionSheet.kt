@@ -78,21 +78,32 @@ internal fun HomeEditMenu(anchor: androidx.compose.ui.unit.IntRect?, onDismiss: 
     val appear = remember { androidx.compose.animation.core.Animatable(if (reduceMotion) 1f else 0f) }
     LaunchedEffect(Unit) { appear.animateTo(1f, FolioMotion.spring(FolioMotion.Quick)) }
     var alignEnd by remember { mutableStateOf(false) }
+    var openAbove by remember { mutableStateOf(false) }
     val position = remember(anchor, margin) {
         object : androidx.compose.ui.window.PopupPositionProvider {
             override fun calculatePosition(anchorBounds: androidx.compose.ui.unit.IntRect, windowSize: androidx.compose.ui.unit.IntSize,
                 layoutDirection: androidx.compose.ui.unit.LayoutDirection, popupContentSize: androidx.compose.ui.unit.IntSize): IntOffset {
                 val a = anchor ?: androidx.compose.ui.unit.IntRect(windowSize.width / 2, margin * 4, windowSize.width / 2, margin * 4)
-                // Line the menu up with the Edit button's leading edge, or its trailing edge when that keeps it on screen.
+                val rightAnchored = a.left > windowSize.width - popupContentSize.width - margin
                 val fromStart = a.left
-                val fromEnd = a.right - popupContentSize.width
-                val x = (if (fromStart + popupContentSize.width + margin <= windowSize.width) fromStart else fromEnd)
-                    .coerceIn(margin, maxOf(margin, windowSize.width - popupContentSize.width - margin))
-                alignEnd = x != fromStart
-                // Below the button, or above it when the button is near the bottom (the unfolded Edit bar).
+                val fromRightEdge = a.right - popupContentSize.width
+                val besideLeft = a.left - margin / 2 - popupContentSize.width
+                val rawX = if (rightAnchored) {
+                    if (besideLeft >= margin) besideLeft else fromRightEdge
+                } else if (fromStart + popupContentSize.width + margin <= windowSize.width) {
+                    fromStart
+                } else {
+                    fromRightEdge
+                }
+                val x = rawX.coerceIn(margin, maxOf(margin, windowSize.width - popupContentSize.width - margin))
+                alignEnd = rightAnchored || x != fromStart
+                // Below the button, or anchored cleanly from the bottom-right rail without clipping.
                 val below = a.bottom + margin / 2
-                val y = if (below + popupContentSize.height + margin <= windowSize.height) below
-                    else (a.top - margin / 2 - popupContentSize.height).coerceAtLeast(margin)
+                val fitsBelow = below + popupContentSize.height + margin <= windowSize.height
+                openAbove = !fitsBelow
+                val y = if (fitsBelow) below
+                    else (if (rightAnchored) a.bottom - popupContentSize.height else a.top - margin / 2 - popupContentSize.height)
+                        .coerceIn(margin, maxOf(margin, windowSize.height - popupContentSize.height - margin))
                 return IntOffset(x, y)
             }
         }
@@ -102,7 +113,7 @@ internal fun HomeEditMenu(anchor: androidx.compose.ui.unit.IntRect?, onDismiss: 
         Column(Modifier.width(250.dp)
             .graphicsLayer {
                 val g = appear.value; alpha = g.coerceIn(0f, 1f); scaleX = .7f + .3f * g; scaleY = scaleX
-                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(if (alignEnd) 1f else 0f, 0f)
+                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(if (alignEnd) 1f else 0f, if (openAbove) 1f else 0f)
             }
             .shadow(18.dp, RoundedCornerShape(FolioRadius.FLOATING.dp)).clip(RoundedCornerShape(FolioRadius.FLOATING.dp)).background(FolioColors.PopoverSurface.copy(alpha = .97f))
             .border(FolioGlass.edge, RoundedCornerShape(18.dp)).testTag("home-edit-menu")) {

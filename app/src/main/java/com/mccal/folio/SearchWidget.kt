@@ -56,6 +56,7 @@ internal fun SearchWidgetCard(onOpen: () -> Unit) {
         val card = maxHeight >= SEARCH_WIDGET_CARD_MIN_HEIGHT_DP.dp
         // GlassCard shrinks its content on a short card (down to 60%) so a clock fits; a search field is read at full size, so undo that.
         val shrink = (minOf(maxWidth, maxHeight) / 150.dp).coerceIn(.6f, 1f)
+        val opticalShadow = homeGlassTextShadow()
         GlassCard(onClick = onOpen) {
           val inner = LocalDensity.current
           CompositionLocalProvider(LocalDensity provides Density(inner.density / shrink, inner.fontScale)) {
@@ -63,7 +64,8 @@ internal fun SearchWidgetCard(onOpen: () -> Unit) {
             Row(Modifier.fillMaxWidth().then(if (card) Modifier.heightIn(min = 48.dp) else Modifier.fillMaxHeight()), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Rounded.Search, null, tint = ink.secondary, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(FolioSpace.MEDIUM.dp))
-                Text(hint, color = ink.secondary, fontSize = FolioType.SUBHEAD.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                Text(hint, color = ink.secondary, fontSize = FolioType.SUBHEAD.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    style = androidx.compose.ui.text.TextStyle(shadow = opticalShadow))
             }
             if (card) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(FolioSpace.SMALL.dp)) {

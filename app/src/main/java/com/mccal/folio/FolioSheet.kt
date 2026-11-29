@@ -28,11 +28,19 @@ import androidx.compose.material3.SheetState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -220,18 +228,20 @@ private fun FullScreenPage(onDismissRequest: () -> Unit, content: @Composable Co
         // (PAGE_UNCOVER_FRAMES), so the heavy frames land while the page still hides everything and the slide stays smooth.
         val covering = OverlayExits.covering(slide.value, if (exit.leaving) 1f else 0f)
         RegisterOpenWindow(LauncherPages, active = covering)
-        // Dragging a Home layout slider: the page fades to a trace so the real Home behind shows the change, and only
-        // the slider stays readable (a capsule drawn where it is).
-        val peek = SettingsPeek.value
-        val fade = androidx.compose.animation.core.animateFloatAsState(if (peek != null) .14f else 1f,
-            if (LocalReduceMotion.current) androidx.compose.animation.core.snap() else androidx.compose.animation.core.tween(250), label = "settings peek")
-        DisposableEffect(Unit) { onDispose { SettingsPeek.value = null } }
+        // Dragging a Home layout slider: the page fades at 120Hz via GPU drawBehind + graphicsLayer;
+        // FullScreenPage observes ONLY SettingsPeek.active (2 transitions per drag, zero mid-drag recompositions).
+        val peeking = SettingsPeek.active
+        val reducePeekMotion = LocalReduceMotion.current
+        val fade = androidx.compose.animation.core.animateFloatAsState(
+            targetValue = if (peeking) .14f else 1f,
+            animationSpec = if (reducePeekMotion) androidx.compose.animation.core.snap()
+            else androidx.compose.animation.core.tween(160, easing = FastOutSlowInEasing),
+            label = "settings peek", // english-only
+        )
+        DisposableEffect(Unit) { onDispose { SettingsPeek.end() } }
         androidx.compose.runtime.CompositionLocalProvider(LocalOverlayExit provides exit) {
         MaterialTheme(colorScheme = FolioSheetColors, typography = MaterialTheme.typography) {
             Box(Modifier.fillMaxSize()) {
-                // The page background stays as a faint trace; its text and controls fade out completely, so nothing
-                // half-readable competes with Home (only the dragged slider's capsule shows).
-                // Predictive back: the page eases right and shrinks a little with the swipe, like Android's own screens.
                 val back = androidx.compose.animation.core.animateFloatAsState(SheetBackProgress.floatValue,
                     FolioMotion.spring(1f to 1400f), label = "sheet back").value
                 androidx.compose.material3.Surface(Modifier.fillMaxSize().graphicsLayer {
@@ -241,45 +251,100 @@ private fun FullScreenPage(onDismissRequest: () -> Unit, content: @Composable Co
                     alpha = pageFade.value * OverlayExits.alpha(leave, fades = false, reduce = exit.reduce)
                     scaleX = 1f - .1f * back; scaleY = scaleX
                     shape = androidx.compose.foundation.shape.RoundedCornerShape((28 * back).dp); clip = back > 0f
-                }, color = Color.Black.copy(alpha = fade.value), contentColor = Color.White) {
+                }.drawBehind {
+                    drawRect(Color.Black.copy(alpha = fade.value.coerceIn(0f, 1f)))
+                }, color = Color.Transparent, contentColor = Color.White) {
                     androidx.compose.foundation.layout.Column(Modifier.fillMaxSize()
                         .graphicsLayer { alpha = ((fade.value - .14f) / .86f).coerceIn(0f, 1f) }
                         .windowInsetsPadding(WindowInsets.folioSafeTop).navigationBarsPadding()
                         .windowInsetsPadding(WindowInsets.ime), content = content)
                 }
-                peek?.let { PeekCapsule(it) }
+                if (peeking) PeekCapsule(SettingsPeek)
+                if (com.folioplus.fork.core.ForkFeatureFlags.TOP_TRIGGER_CUSTOM_ZONE) { // [FOLIO+]
+                    val triggerVersion by com.folioplus.fork.overlay.TopTriggerStore.version.collectAsState()
+                    val draggingTrigger by com.folioplus.fork.overlay.TopTriggerStore.draggingGuide.collectAsState()
+                    val triggerCtx = androidx.compose.ui.platform.LocalContext.current
+                    val triggerCfg = androidx.compose.runtime.remember(triggerVersion) { com.folioplus.fork.overlay.TopTriggerStore.load(triggerCtx) }
+                    if (triggerCfg.showPreviewGuide || draggingTrigger) com.folioplus.fork.overlay.TopTriggerBoundaryGuideOverlay(triggerCfg)
+                }
             }
         }
         }
     }
 }
 
-/** The dragged slider over the faded Settings page: its name, live value and track, where the slider is. */
 @Composable
-private fun PeekCapsule(peek: PeekSlider) {
+private fun PeekValueReadout(controller: SettingsPeekController) {
+    androidx.compose.material3.Text(
+        text = controller.valueLabel,
+        color = Color.White.copy(alpha = .6f),
+        fontSize = FolioType.BODY.sp,
+        maxLines = 1,
+    )
+}
+
+/** Zero-layout 120Hz slider capsule drawn purely in drawBehind & graphicsLayer during active drag. */
+@Composable
+private fun PeekCapsule(peek: SettingsPeekController) {
     val density = androidx.compose.ui.platform.LocalDensity.current
-    val height = with(density) { peek.bounds.height.toDp() }
-    // Along the bottom of the Home area, clear of the Side Bar and dock, so the whole page stays in view.
-    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize().navigationBarsPadding()
-        .padding(horizontal = 96.dp).padding(bottom = 64.dp), contentAlignment = androidx.compose.ui.Alignment.BottomCenter) {
-    androidx.compose.foundation.layout.Column(Modifier
-        .size(minOf(maxWidth, 440.dp), height).clip(RoundedCornerShape(FolioRadius.GROUP.dp)).background(FolioColors.SecondaryBackground.copy(alpha = .94f))
-        .padding(horizontal = FolioSpace.MEDIUM.dp, vertical = FolioSpace.SMALL.dp), verticalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween) {
-        androidx.compose.foundation.layout.Row {
-            androidx.compose.material3.Text(peek.label, Modifier.weight(1f), color = Color.White, fontSize = FolioType.BODY.sp, maxLines = 1)
-            androidx.compose.material3.Text(peek.valueLabel, color = Color.White.copy(alpha = .6f), fontSize = FolioType.BODY.sp, maxLines = 1)
-        }
-        Box(Modifier.fillMaxWidth().height(28.dp), contentAlignment = androidx.compose.ui.Alignment.CenterStart) {
-            Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(Color.White.copy(alpha = .22f))) {
-                Box(Modifier.fillMaxWidth(peek.fraction).height(4.dp).background(LocalAccent.current.fill))
+    val accentColor = LocalAccent.current.fill
+    val height = with(density) { peek.bounds.height.toDp() }.coerceAtLeast(64.dp)
+    val trackCorner = CornerRadius(with(density) { 2.dp.toPx() })
+    val trackH = with(density) { 4.dp.toPx() }
+    val thumbSize = 28.dp
+    androidx.compose.foundation.layout.BoxWithConstraints(
+        Modifier.fillMaxSize().navigationBarsPadding().padding(horizontal = 96.dp).padding(bottom = 64.dp),
+        contentAlignment = androidx.compose.ui.Alignment.BottomCenter,
+    ) {
+        androidx.compose.foundation.layout.Column(
+            Modifier
+                .size(minOf(maxWidth, 440.dp), height)
+                .clip(RoundedCornerShape(FolioRadius.GROUP.dp))
+                .background(FolioColors.SecondaryBackground.copy(alpha = .94f))
+                .padding(horizontal = FolioSpace.MEDIUM.dp, vertical = FolioSpace.SMALL.dp),
+            verticalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween,
+        ) {
+            androidx.compose.foundation.layout.Row {
+                androidx.compose.material3.Text(peek.label, Modifier.weight(1f), color = Color.White, fontSize = FolioType.BODY.sp, maxLines = 1)
+                PeekValueReadout(peek)
             }
-            // The thumb, where the finger is.
-            androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
-                Box(Modifier.padding(start = (maxWidth - 28.dp) * peek.fraction.coerceIn(0f, 1f)).size(28.dp)
-                    .background(Color.White, androidx.compose.foundation.shape.CircleShape))
+            var trackWidthPx by remember { mutableFloatStateOf(0f) }
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(thumbSize)
+                    .onSizeChanged { trackWidthPx = it.width.toFloat() }
+                    .drawBehind {
+                        val cy = (size.height - trackH) * 0.5f
+                        drawRoundRect(
+                            color = Color.White.copy(alpha = .22f),
+                            topLeft = androidx.compose.ui.geometry.Offset(0f, cy),
+                            size = androidx.compose.ui.geometry.Size(size.width, trackH),
+                            cornerRadius = trackCorner,
+                        )
+                        val fillW = (size.width * peek.fraction.coerceIn(0f, 1f)).coerceAtLeast(0f)
+                        if (fillW > 0.5f) {
+                            drawRoundRect(
+                                color = accentColor,
+                                topLeft = androidx.compose.ui.geometry.Offset(0f, cy),
+                                size = androidx.compose.ui.geometry.Size(fillW, trackH),
+                                cornerRadius = trackCorner,
+                            )
+                        }
+                    },
+                contentAlignment = androidx.compose.ui.Alignment.CenterStart,
+            ) {
+                Box(
+                    Modifier
+                        .size(thumbSize)
+                        .graphicsLayer {
+                            val maxTravel = (trackWidthPx - thumbSize.toPx()).coerceAtLeast(0f)
+                            translationX = maxTravel * peek.fraction.coerceIn(0f, 1f)
+                        }
+                        .background(Color.White, androidx.compose.foundation.shape.CircleShape),
+                )
             }
         }
-    }
     }
 }
 
