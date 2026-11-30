@@ -125,6 +125,10 @@ internal fun FolderPanel(
     onCarryStart: ((AppEntry) -> Unit)? = null,
     onCarryFinish: (cancelled: Boolean) -> Unit = {},
     homeRootOnScreen: () -> Offset = { Offset.Zero },
+    openStyle: FolderOpenStyle = FolderOpenStyle.GRID_3X3,
+    anchor: FolderPopupAnchor = FolderPopupAnchor.CENTER,
+    /** Slides the card clear of the Side Bar when [FolderStyleRules.keepsRail] keeps the rail up. */
+    railOffsetDp: Float = 0f,
 ) {
     LaunchedEffect(Unit) {
         PerfLog.begin(PerfScenario.FOLDER)
@@ -206,7 +210,11 @@ internal fun FolderPanel(
             Modifier
                 .fillMaxSize()
                 .graphicsLayer { alpha = appear.value.coerceIn(0f, 1f) * carryFade }
-                .background(FolderBackdrop.scrim(solidGlass))
+                .then(
+                    if (FolderStyleRules.scrimAlpha(openStyle) > 0f)
+                        Modifier.background(FolderBackdrop.scrim(solidGlass))
+                    else Modifier,
+                )
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -230,7 +238,7 @@ internal fun FolderPanel(
                 val effectiveMaxFolderH = minOf(maxFolderH.dp, availableH).value
                 if (folderW < 0f) folderW = autoFolderW
                 if (folderH < 0f) {
-                    val cols = if (folderLook.columns > 0) folderLook.columns else 4
+                    val cols = FolderStyleRules.columns(openStyle, if (folderLook.columns > 0) folderLook.columns else 4)
                     val rows = ((folder.appIds.size + cols - 1) / cols).coerceIn(2, 4)
                     val idealH = (rows * 116f + 44f).coerceIn(minFolderH, effectiveMaxFolderH)
                     folderH = idealH
@@ -240,7 +248,7 @@ internal fun FolderPanel(
                     folderH = folderH.coerceIn(minFolderH, effectiveMaxFolderH)
                 }
                 val hinge = LocalHinge.current?.takeIf { it.active && it.vertical }
-                val targetDisplacementPx = remember(hinge, regular, tile, config.screenWidthDp, density) {
+                val targetDisplacementPx = remember(hinge, anchor, tile, config.screenWidthDp, folderW, density) {
                     val screenWidthPx = config.screenWidthDp * density
                     if (hinge != null && hinge.vertical) {
                         val leftHalfCenter = hinge.startPx / 2f
@@ -248,13 +256,12 @@ internal fun FolderPanel(
                         val isLeft = (tile?.exactCenterX() ?: (screenWidthPx / 2f)) < (hinge.startPx + hinge.endPx) / 2f
                         val center = if (isLeft) leftHalfCenter else rightHalfCenter
                         center - (screenWidthPx / 2f)
-                    } else if (regular && config.screenWidthDp >= 600 && tile != null) {
-                        val isLeft = tile.exactCenterX() < screenWidthPx / 2f
-                        val center = if (isLeft) screenWidthPx / 4f else screenWidthPx * 3f / 4f
-                        center - (screenWidthPx / 2f)
-                    } else {
-                        0f
-                    }
+                    } else FolderStyleRules.cardOffsetDp(
+                        anchor = anchor,
+                        tileCenterXDp = tile?.exactCenterX(),
+                        screenWidthDp = config.screenWidthDp.toFloat(),
+                        folderWidthDp = folderW,
+                    ) * density
                 }
                 val animatedDisplacementDp by animateDpAsState(
                     targetValue = folderDisplacementDp(targetDisplacementPx / density, config.screenWidthDp.toFloat(), folderW).dp,
@@ -264,7 +271,7 @@ internal fun FolderPanel(
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
-                        .offset(x = animatedDisplacementDp)
+                        .offset(x = animatedDisplacementDp + railOffsetDp.dp)
                         .onGloballyPositioned { panelBounds = it.boundsInWindow() }
                         .graphicsLayer {
                             val p = appear.value
@@ -474,7 +481,9 @@ internal fun FolderPanel(
                             ) {
                                 val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
                                 LazyVerticalGrid(
-                                    columns = if (folderLook.columns > 0) FolderColumns(folderLook.columns) else GridCells.Adaptive(84.dp),
+                                    columns = FolderStyleRules.columns(openStyle, folderLook.columns).let {
+                                        if (it > 0) FolderColumns(it) else GridCells.Adaptive(84.dp)
+                                    },
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .weight(1f)

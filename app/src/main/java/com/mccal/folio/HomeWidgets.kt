@@ -123,39 +123,15 @@ internal fun Modifier.widgetTap(onClick: () -> Unit): Modifier {
 
 @Composable
 internal fun GlassCard(modifier: Modifier = Modifier, onClick: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
-    val look = LocalGlassLook.current
-    val baseLiquid = com.folioplus.fork.glass.LocalLiquidGlassLook.current
-    val glassEnabled = com.folioplus.fork.core.ForkFeatureFlags.SIDEBAR_CONTINUOUS_SCROLL_AND_CAPSULE
-    val resolvedWidgetLook = if (glassEnabled) { // [FOLIO+]
-        val syncedExpected = com.folioplus.fork.glass.LiquidGlassLook.syncedFrostValue(baseLiquid.level)
-        val widgetLevel = if (kotlin.math.abs(look.widget - syncedExpected) < 0.02f || (baseLiquid.level <= 0.02f && kotlin.math.abs(look.widget - 0.26f) < 0.005f)) {
-            baseLiquid.level
-        } else {
-            com.folioplus.fork.glass.LiquidGlassLook.levelFromFrost(look.widget)
-        }
-        val outlineCustomized = !LocalSolidGlass.current && kotlin.math.abs(look.outline - .16f) > .005f
-        val widgetCustomized = kotlin.math.abs(widgetLevel - baseLiquid.level) >= 0.02f || outlineCustomized
-        if (!widgetCustomized) null else com.folioplus.fork.glass.LiquidGlassLook.resolve(
-            level = widgetLevel,
-            onLight = baseLiquid.onLight,
-            solid = LocalSolidGlass.current,
-            baseTintColor = if (baseLiquid.baseColor != FolioColors.SurfaceCard && baseLiquid.baseColor != FolioColors.SecondaryBackground && baseLiquid.baseColor != FolioColors.FrostBase) baseLiquid.baseColor else null,
-            outlineAlphaOverride = if (outlineCustomized) look.outline else null,
-            surfaceKind = GlassSurfaceKind.HOME_WIDGET,
-        )
-    } else null
     Surface(
         modifier.fillMaxSize().clip(RoundedCornerShape(FolioRadius.PANEL.dp)).widgetTap(onClick),
-        color = if (glassEnabled) Color.Transparent else Glass.copy(alpha = look.widget),
+        color = Color.Transparent,
         shape = RoundedCornerShape(FolioRadius.PANEL.dp),
-        border = if (glassEnabled) null else androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = look.outline)),
     ) {
-        LiquidGlassSurface(
-            role = GlassSurfaceRole.HOME_WALLPAPER_GLASS,
-            surfaceKind = GlassSurfaceKind.HOME_WIDGET,
+        // The same Prismal pipeline as the dock and Spotlight, so the Liquid slider drives widgets too.
+        DuolioGlassContainer(
+            surface = DuolioGlassSurface.WIDGET_FRAME,
             cornerRadius = FolioRadius.PANEL.dp,
-            look = resolvedWidgetLook,
-            enabled = glassEnabled,
             modifier = Modifier.fillMaxSize(),
         ) {
             // Like iOS widgets, the whole card scales with its size, so a narrower column (the Today View beside

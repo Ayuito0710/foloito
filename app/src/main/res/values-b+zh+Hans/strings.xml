@@ -1009,7 +1009,7 @@
     <string name="unfold_about_1_ms_fold_about_2_ms">展开：约 %1$d 毫秒 · 折叠：约 %2$d 毫秒</string>
     <string name="copy_diagnostics_puts_your_phone_and_scr">“复制诊断信息”会把你的手机和屏幕设置、最近的 Duolio 事件以及 Duolio 自己的日志复制到剪贴板，以便你粘贴到表单中。发布前请检查；在你提交之前不会发送任何内容。</string>
     <string name="copy_diagnostics">复制诊断信息</string>
-    <string name="iphone_duo_for_your_fold_v">为你的 Fold 打造的 iPhone Duo · v%1$s</string>
+    <string name="iphone_duo_for_your_fold_v">Liquid Glass 启动器 · v%1$s</string>
     <string name="registar_good_lock_is_installed_if_it_h">已安装 RegiStar（Good Lock）。如果它设置了自己的侧边按键操作，会优先执行它：请把 RegiStar 的“按住”设为“数字助理”，或关闭该操作。</string>
     <string name="no_results_for_1">没有“%1$s”的结果</string>
     <string name="used_by_1">使用者：%1$s</string>
@@ -3117,4 +3117,21 @@
     <string name="side_bar_edge_buffer">侧边栏边缘间距</string>
     <string name="bottom_dock_vertical_offset">底部程序坞垂直高度</string>
     <string name="bottom_dock_vertical_offset_note">上下调节底部水平程序坞距离屏幕底部的偏移高度。</string>
+
+    <string name="subgrid_positioning">半格对齐</string>
+    <string name="subgrid_positioning_note">允许图标和小组件停留在网格线中间位置，且不会重叠。关闭时所有项目回到整数网格。</string>
+    <string name="settings_keywords_subgrid">半格 对齐 网格 排列</string>
+    <string name="folder_open_style">文件夹打开方式</string>
+    <string name="folder_style_3x3">3 x 3 网格</string>
+    <string name="folder_style_2x2">2 x 2 网格</string>
+    <string name="folder_style_dock_replace">替换程序坞</string>
+    <string name="folder_open_style_note">选择点击文件夹时的打开方式。替换程序坞会在程序坞中显示文件夹应用，不弹出窗口。</string>
+    <string name="folder_popup_anchor">文件夹弹窗位置</string>
+    <string name="folder_anchor_center">居中</string>
+    <string name="folder_anchor_near_folder">靠近文件夹</string>
+    <string name="keep_side_bar_in_folder">文件夹内保持侧边栏可见</string>
+    <string name="folder_ux_keywords">文件夹 打开方式 3x3 2x2 替换程序坞 弹窗 位置 侧边栏</string>
+    <string name="dock_manager">程序坞管理</string>
+    <string name="dock_manager_note">实时添加、排序和删除程序坞应用。更改会立即显示在侧边栏或底部程序坞中。</string>
+    <string name="dock_manager_keywords">程序坞 管理 编辑 应用 侧边栏 添加 删除 排序 实时</string>
 </resources>

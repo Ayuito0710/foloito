@@ -28,6 +28,11 @@ internal class HomeDragState {
     var source by mutableStateOf<DragRegion?>(null)
     var pointer by mutableStateOf(Offset.Zero)
     var origin by mutableStateOf(Offset.Zero)
+    /** Finger offset from the carried item's visual center, captured when the drag starts. */
+    var grabOffsetFromItemCenter by mutableStateOf(Offset.Zero)
+    /** Extra lift translation applied to the carried item; zero unless a motion pass lifts it. */
+    var liftOffsetPx by mutableStateOf(Offset.Zero)
+    fun visualCenter(): Offset = NovaSubgridOccupancy.resolveDraggedVisualCenter(pointer, grabOffsetFromItemCenter, liftOffsetPx)
     var rootBounds by mutableStateOf(Rect.Zero)
     val rootOrigin get() = rootBounds.topLeft
     var originPage = 0
@@ -70,8 +75,9 @@ internal class HomeDragState {
     }
     /** Where the drag drops when it ends: nowhere if nothing moved or it was cancelled, so a cancel never lands, not even on Remove. */
     fun dropTarget(cancelled: Boolean, pages: Set<Int>): DropTarget? =
-        if (moved && !cancelled) destination(pointer, pages)?.target else null
-    fun clear() { source = null; moved = false; trail.clear(); mergePreview = null }
+        if (moved && !cancelled) destination(visualCenter(), pages)?.target else null
+    fun clear() { source = null; moved = false; trail.clear(); mergePreview = null
+        grabOffsetFromItemCenter = Offset.Zero; liftOffsetPx = Offset.Zero }
 
     fun register(owner: Any, region: DragRegion) {
         regionOwners[region.target] = owner
@@ -273,6 +279,7 @@ internal fun Modifier.homeDragInput(
                     drag.source = region
                     drag.pointer = curPoint
                     drag.origin = point
+                    drag.grabOffsetFromItemCenter = region.bounds.center - point
                     drag.originPage = currentPage
                     drag.moved = true
                     drag.track(curMillis, curPoint)
@@ -319,6 +326,7 @@ internal fun Modifier.homeDragInput(
                     drag.source = region
                     drag.pointer = curPoint
                     drag.origin = point
+                    drag.grabOffsetFromItemCenter = region.bounds.center - point
                     drag.originPage = currentPage
                     drag.moved = true
                     drag.track(curMillis, curPoint)
@@ -333,6 +341,7 @@ internal fun Modifier.homeDragInput(
                 drag.source = region
                 drag.pointer = point
                 drag.origin = point
+                drag.grabOffsetFromItemCenter = region.bounds.center - point
                 drag.originPage = currentPage
                 drag.moved = movedAlready
                 drag.track(down.uptimeMillis, point)

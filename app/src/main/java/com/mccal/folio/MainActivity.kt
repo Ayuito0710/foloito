@@ -246,6 +246,12 @@ class MainActivity : ComponentActivity() {
                 // Only a Lock Cover that's actually drawn blurs Home (turning the setting off mid-way must not leave a blur).
                 (lockCoverVisible.value && state.lockCover)
             MotionSpeed.current = state.motionSpeed
+            // Spotlight keeps Home & wallpaper sharp for Prismal liquid refraction: only a light dim scrim in
+            // Spotlight.kt. Panels, sheets and Lock Cover still blur the scene behind them.
+            val blurOpen = topPanel.value != null || LauncherSheets.isOpen(this@MainActivity) ||
+                (lockCoverVisible.value && state.lockCover)
+            val blurProgress by rememberSettlingProgress(if (blurOpen) 1f else 0f,
+                MotionSpeed.spring(.86f, androidx.compose.animation.core.Spring.StiffnessMediumLow))
             val overlayProgress by rememberSettlingProgress(if (overlayOpen) 1f else 0f,
                 MotionSpeed.spring(.86f, androidx.compose.animation.core.Spring.StiffnessMediumLow))
             val spotlightDepthProgress by rememberSettlingProgress(if (spotlightVisible.value) 1f else 0f,
@@ -470,14 +476,15 @@ class MainActivity : ComponentActivity() {
                     else androidx.compose.animation.core.tween(160, easing = androidx.compose.animation.core.FastOutSlowInEasing),
                     label = "peek blur clear", // english-only
                 )
-                // Drive SurfaceFlinger hardware wallpaper blur for hold Context Menu & Spotlight when systemWallpaper is active.
+                // SurfaceFlinger background blur for the panels/sheets/Lock Cover, not Spotlight: Spotlight keeps
+                // Home & wallpaper sharp (its light dim lives in Spotlight.kt) for Prismal liquid refraction.
                 val menuBlurNow = if (!LauncherPages.isOpen(this@MainActivity) && !SettingsPeek.active) MenuBlur.level(this@MainActivity) else 0f
-                val spotlightHwBlurPx = if (!LauncherPages.isOpen(this@MainActivity) && !SettingsPeek.active && overlayOpen && overlayProgress > 0.02f) {
-                    kotlin.math.round(overlayProgress * 40f).toInt()
+                val overlayHwBlurPx = if (!LauncherPages.isOpen(this@MainActivity) && !SettingsPeek.active && blurOpen && blurProgress > 0.02f) {
+                    kotlin.math.round(blurProgress * 40f).toInt()
                 } else 0
                 val activeHwBlurPx = when {
                     menuBlurNow > 0.01f -> kotlin.math.round(menuBlurNow * 36f).toInt()
-                    spotlightHwBlurPx > 0 -> spotlightHwBlurPx
+                    overlayHwBlurPx > 0 -> overlayHwBlurPx
                     else -> 0
                 }
                 val prevHwBlurPx = androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(-1) }
@@ -501,7 +508,7 @@ class MainActivity : ComponentActivity() {
                 androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize()
                     .prismalGlassLayer(mainPrismalSceneLayer)
                     .graphicsLayer {
-                    val p = overlayProgress
+                    val p = blurProgress
                     renderEffect = if (p > .02f && backdropBlurPx >= 2f && !LauncherPages.isOpen(this@MainActivity) && !SettingsPeek.active &&
                         (!panelSession || panelSnapshotFailed)) backdropBlur else null
                 }

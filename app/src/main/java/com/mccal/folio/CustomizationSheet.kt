@@ -43,6 +43,8 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -838,8 +840,6 @@ internal fun CustomizationSheet(state: LauncherState, initiallyWide: Boolean, mo
                     if (page == CustomizationPage.STATUS) SettingsCard(stringResource(R.string.side_rail)) {
                         SettingsSwitch(stringResource(R.string.left_handed_layout_rail_on_the_left), state.leftHanded, model::setLeftHanded, "left-handed-switch")
                         if (com.folioplus.fork.core.ForkFeatureFlags.SIDEBAR_CONTINUOUS_SCROLL_AND_CAPSULE) { // [FOLIO+]
-                            SettingsSwitch(stringResource(R.string.dock_scrollable_switch), state.dockScrollable, model::setDockScrollable, "dock-scrollable-switch")
-                            CardNote(stringResource(R.string.dock_scrollable_note))
                             SettingsSwitch(stringResource(R.string.quick_switcher), state.quickSwitcherEnabled, model::setQuickSwitcherEnabled, "quick-switcher-switch")
                             CardNote(stringResource(R.string.quick_switcher_note))
                         }
@@ -1748,7 +1748,6 @@ internal val SettingsIndex: List<Triple<Int, Int, CustomizationPage>> = listOf(
     Triple(R.string.glass_tint_slider, R.string.settings_keywords_liquid_sliders, CustomizationPage.WALLPAPER),
     Triple(R.string.glass_liquid_slider, R.string.settings_keywords_liquid_sliders, CustomizationPage.WALLPAPER),
     Triple(R.string.gyro_specular_rim, R.string.settings_keywords_liquid_sliders, CustomizationPage.WALLPAPER),
-    Triple(R.string.placement_mode_title, R.string.settings_keywords_placement_mode, CustomizationPage.HOME),
     Triple(R.string.folders, R.string.settings_keywords_folders, CustomizationPage.HOME),
     Triple(R.string.software_update, R.string.settings_keywords_software_update, CustomizationPage.SOFTWARE_UPDATE),
     Triple(R.string.tweak_library, R.string.settings_keywords_tweak_library, CustomizationPage.TWEAK_LIBRARY),
@@ -1773,7 +1772,11 @@ internal val SettingsIndex: List<Triple<Int, Int, CustomizationPage>> = listOf(
     Triple(R.string.notification_badges, R.string.settings_keywords_notification_badges, CustomizationPage.STATUS),
     Triple(R.string.settings_live_clock_and_calendar_icons, R.string.settings_keywords_live_clock_and_calendar_icons, CustomizationPage.STATUS),
     Triple(R.string.settings_side_bar_status_bar, R.string.settings_keywords_side_bar_status_bar, CustomizationPage.STATUS),
-    Triple(R.string.dock_scrollable_switch, R.string.settings_keywords_dock_scrollable, CustomizationPage.STATUS),
+    Triple(R.string.subgrid_positioning, R.string.settings_keywords_subgrid, CustomizationPage.HOME),
+    Triple(R.string.folder_open_style, R.string.folder_ux_keywords, CustomizationPage.HOME),
+    Triple(R.string.folder_popup_anchor, R.string.folder_ux_keywords, CustomizationPage.HOME),
+    Triple(R.string.keep_side_bar_in_folder, R.string.folder_ux_keywords, CustomizationPage.HOME),
+    Triple(R.string.dock_manager, R.string.dock_manager_keywords, CustomizationPage.HOME),
     Triple(R.string.status_modules_header, R.string.settings_keywords_status_modules, CustomizationPage.STATUS),
     Triple(R.string.dynamic_island, R.string.settings_keywords_dynamic_island, CustomizationPage.ISLAND),
     Triple(R.string.settings_other_notifications_in_the_islan, R.string.settings_keywords_other_notifications_in_the_islan, CustomizationPage.ISLAND_APPS),
@@ -1864,7 +1867,6 @@ internal val SettingsRows: List<Pair<Int, CustomizationPage>> = listOf(
     R.string.show_app_names to CustomizationPage.STATUS,
     R.string.show_status_in_the_rail to CustomizationPage.STATUS,
     R.string.home_force_hide_status_bar to CustomizationPage.STATUS,
-    R.string.dock_scrollable_switch to CustomizationPage.STATUS,
     R.string.quick_switcher to CustomizationPage.STATUS,
     R.string.app_library_style to CustomizationPage.SEARCH,
     R.string.glass_tone_title to CustomizationPage.WALLPAPER,
@@ -1881,8 +1883,6 @@ internal val SettingsRows: List<Pair<Int, CustomizationPage>> = listOf(
     R.string.glass_tint_slider to CustomizationPage.WALLPAPER,
     R.string.glass_liquid_slider to CustomizationPage.WALLPAPER,
     R.string.gyro_specular_rim to CustomizationPage.WALLPAPER,
-    R.string.placement_mode_title to CustomizationPage.HOME,
-    R.string.reset_free_positions to CustomizationPage.HOME,
     R.string.manage_categories to CustomizationPage.SEARCH,
     R.string.dock_handle_on_the_rail_edge to CustomizationPage.ISLAND,
     R.string.dont_double_up_with_android_pop_ups to CustomizationPage.ISLAND,
@@ -2723,7 +2723,8 @@ internal val LocalDeviceStatus = androidx.compose.runtime.compositionLocalOf { D
     val shownRows = shownHomeRows(state.homeAppRows, state.homeSlots.drop(homeCellIndex(page, 0).coerceAtLeast(0)).take(HOME_CELLS), placements)
     val cells = HomeCellLayout.forPage(geometry, placements.map { it.row to it.spanY })
     val (iconSize, labels) = (state.pageStyles[page] ?: PageStyle()).apply(geometry, state.labels)
-    val scale = previewHeight.value / refH
+    val viewportInset = if (framed) 10.dp else 0.dp
+    val scale = (previewHeight - viewportInset * 2).value / refH
     val left = state.leftHanded
     val railAlign = if (left) Alignment.TopStart else Alignment.TopEnd
     val railEdge = if (left) Modifier.padding(start = FolioSpace.MEDIUM.dp) else Modifier.padding(end = FolioSpace.MEDIUM.dp)
@@ -2845,12 +2846,13 @@ internal val LocalDeviceStatus = androidx.compose.runtime.compositionLocalOf { D
     }
     Column(if (framed) Modifier.fillMaxWidth() else Modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         if (framed) {
-            val viewportShape = RoundedCornerShape(24.dp)
+            val viewportShape = RoundedCornerShape(16.dp)
             Box(
                 Modifier
                     .size(width = frameW, height = previewHeight)
                     .clip(viewportShape)
-                    .border(0.75.dp, androidx.compose.ui.graphics.Color.White.copy(alpha = 0.22f), viewportShape),
+                    .border(0.75.dp, androidx.compose.ui.graphics.Color.White.copy(alpha = 0.22f), viewportShape)
+                    .padding(viewportInset),
             ) {
                 previewScreenContent()
             }
@@ -3520,24 +3522,84 @@ private class DuetHome(val layer: androidx.compose.ui.graphics.layer.GraphicsLay
         CardNote(automaticRowsNote(state, rowsContext.strings()))
     }
     SettingsCard(stringResource(R.string.position)) {
-        IosMenuRow(
-            title = stringResource(R.string.placement_mode_title),
-            options = HomePlacementMode.entries.map { it to stringResource(it.label) },
-            selected = state.homePlacementMode,
-            onSelect = model::setHomePlacementMode,
-            tag = "home-placement-mode",
-        )
-        CardNote(stringResource(state.homePlacementMode.description))
-        if (state.homePlacementMode != HomePlacementMode.GRID && (state.subgridItemOffsets.isNotEmpty() || state.freeformPositions.isNotEmpty())) {
-            IosActionRow(stringResource(R.string.reset_free_positions), "reset-free-positions", onClick = model::resetFreePositionsToGrid)
-            MenuDivider()
-        }
+        SettingsSwitch(stringResource(R.string.subgrid_positioning), state.subgridEnabled, model::setSubgridEnabled, "subgrid-switch")
+        CardNote(stringResource(R.string.subgrid_positioning_note))
         IosMenuRow(stringResource(R.string.apps), listOf(false to stringResource(R.string.centered), true to stringResource(R.string.top)), p.pageTop,
             { model.setPreset(screen, p.copy(pageTop = it)) }, tag = "page-position")
         IosMenuRow(stringResource(R.string.status), listOf(true to stringResource(R.string.level_with_apps), false to stringResource(R.string.custom)), p.statusAlignToGrid,
             { model.setPreset(screen, p.copy(statusAlignToGrid = it)) }, tag = "status-position")
         if (!p.statusAlignToGrid) CustomizationSlider(stringResource(R.string.status_height), if (p.statusPosition < .01f) "Top" else "${(p.statusPosition * 100).toInt()}%",
             p.statusPosition, 0f..1f, peek = true) { model.setPreset(screen, p.copy(statusPosition = it)) }
+    }
+    SettingsCard(stringResource(R.string.folder_open_style)) {
+        IosMenuRow(stringResource(R.string.folder_open_style),
+            listOf(FolderOpenStyle.GRID_3X3 to stringResource(R.string.folder_style_3x3),
+                FolderOpenStyle.GRID_2X2 to stringResource(R.string.folder_style_2x2),
+                FolderOpenStyle.DOCK_REPLACE to stringResource(R.string.folder_style_dock_replace)),
+            state.folderOpenStyle, model::setFolderOpenStyle, tag = "folder-open-style")
+        CardNote(stringResource(R.string.folder_open_style_note))
+        // Replace Dock opens in the dock itself, so its anchor and rail choices no longer apply.
+        if (state.folderOpenStyle != FolderOpenStyle.DOCK_REPLACE) {
+            IosMenuRow(stringResource(R.string.folder_popup_anchor),
+                listOf(FolderPopupAnchor.CENTER to stringResource(R.string.folder_anchor_center),
+                    FolderPopupAnchor.NEAR_FOLDER to stringResource(R.string.folder_anchor_near_folder)),
+                state.folderPopupAnchor, model::setFolderPopupAnchor, tag = "folder-popup-anchor")
+            SettingsSwitch(stringResource(R.string.keep_side_bar_in_folder), state.keepSideBarVisibleInFolder,
+                model::setKeepSideBarVisibleInFolder, "keep-side-bar-in-folder")
+        }
+    }
+    SettingsCard(stringResource(R.string.dock_manager)) {
+        CardNote(stringResource(R.string.dock_manager_note))
+        // Live preview: the apps the Side Bar or bottom Dock is showing right now.
+        Row(Modifier.fillMaxWidth().padding(horizontal = FolioSpace.LARGE.dp, vertical = FolioSpace.COMPACT.dp)
+            .testTag("dock-manager-preview"), horizontalArrangement = Arrangement.spacedBy(FolioSpace.SMALL.dp)) {
+            state.dock.filterNotNull().forEach { id ->
+                state.apps.firstOrNull { it.id == id }?.let { app ->
+                    Image(app.icon.asImageBitmap(), null, Modifier.size(28.dp).clip(RoundedCornerShape(FolioRadius.CARD.dp)))
+                }
+            }
+        }
+        var pickingDockApp by remember { mutableStateOf(false) }
+        fun swapDock(from: Int, to: Int) {
+            val a = state.dock.getOrNull(from) ?: return
+            val b = state.dock.getOrNull(to)
+            model.setDock(to, a)
+            model.setDock(from, b)
+        }
+        state.dock.forEachIndexed { slot, id ->
+            if (id == null) return@forEachIndexed
+            val app = state.apps.firstOrNull { it.id == id } ?: return@forEachIndexed
+            Row(Modifier.fillMaxWidth().padding(start = FolioSpace.LARGE.dp, end = FolioSpace.MEDIUM.dp).testTag("dock-manager-$slot"),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(app.label, Modifier.weight(1f), color = Color.White, fontSize = FolioType.BODY.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                IconButton(onClick = { swapDock(slot, slot - 1) }, enabled = slot > 0, modifier = Modifier.testTag("dock-up-$slot")) {
+                    Icon(Icons.Rounded.KeyboardArrowUp, stringResource(R.string.move_up))
+                }
+                IconButton(onClick = { swapDock(slot, slot + 1) }, enabled = slot < state.dock.lastIndex, modifier = Modifier.testTag("dock-down-$slot")) {
+                    Icon(Icons.Rounded.KeyboardArrowDown, stringResource(R.string.move_down))
+                }
+                IconButton(onClick = { model.setDock(slot, null) }, modifier = Modifier.testTag("dock-remove-$slot")) {
+                    Icon(Icons.Rounded.Close, stringResource(R.string.remove))
+                }
+            }
+        }
+        TextButton(onClick = { pickingDockApp = true }, modifier = Modifier.padding(start = FolioSpace.MEDIUM.dp).testTag("dock-manager-add")) {
+            Text(stringResource(R.string.add_apps), color = Color.White)
+        }
+        if (pickingDockApp) AlertDialog(onDismissRequest = { pickingDockApp = false },
+            title = { Text(stringResource(R.string.add_apps)) },
+            text = {
+                LazyColumn(Modifier.heightIn(max = 380.dp).testTag("dock-manager-picker")) {
+                    items(state.apps.filter { it.id !in state.dock && it.id !in state.hiddenApps }, key = { it.id }) { app ->
+                        TextButton(onClick = {
+                            val open = state.dock.indexOfFirst { it == null }
+                            model.setDock(if (open >= 0) open else state.dock.size, app.id)
+                            pickingDockApp = false
+                        }) { Text(app.label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { pickingDockApp = false }) { Text(stringResource(R.string.cancel)) } })
     }
     SettingsCard(stringResource(R.string.full_width_home)) {
         // Two settings that already exist, in one tap: a dock along the bottom, and no status Side Bar beside the page.
@@ -3973,6 +4035,15 @@ internal fun layoutSnapshotsShown(layoutHistory: Boolean, layoutDamaged: Boolean
                     modifier = Modifier.padding(vertical = FolioSpace.TINY.dp),
                     tag = "glass-tone-mode",
                 )
+                Row(horizontalArrangement = Arrangement.spacedBy(FolioSpace.SMALL.dp), verticalAlignment = Alignment.CenterVertically) {
+                    CardAction("Crystal Liquid", onClick = {
+                        model.setBlurAmount(0.08f); model.setTintAmount(0.18f); model.setLiquidAmount(0.95f)
+                    })
+                    CardAction("Soft Glass", onClick = {
+                        model.setBlurAmount(0.30f); model.setTintAmount(0.32f); model.setLiquidAmount(0.60f)
+                    })
+                }
+                Spacer(Modifier.height(FolioSpace.SMALL.dp))
                 val blurDpLabel = stringResource(R.string.dp_value, (state.blurAmount * 24f).roundToInt())
                 CustomizationSlider(
                     stringResource(R.string.glass_blur_slider),

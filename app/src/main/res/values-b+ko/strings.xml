@@ -1008,7 +1008,7 @@
     <string name="unfold_about_1_ms_fold_about_2_ms">펼치기: 약 %1$dms · 접기: 약 %2$dms</string>
     <string name="copy_diagnostics_puts_your_phone_and_scr">진단 정보 복사는 휴대전화 및 화면 설정, 최근 Duolio 이벤트, Duolio 자체 로그를 클립보드에 복사합니다. 양식에 붙여넣기 전에 내용을 확인하세요. 직접 제출하기 전까지는 전송되지 않습니다.</string>
     <string name="copy_diagnostics">진단 정보 복사</string>
-    <string name="iphone_duo_for_your_fold_v">Fold를 위한 iPhone Duo · v%1$s</string>
+    <string name="iphone_duo_for_your_fold_v">리퀴드 글래스 런처 · v%1$s</string>
     <string name="registar_good_lock_is_installed_if_it_h">RegiStar(Good Lock)가 설치되어 있습니다. RegiStar에 측면 버튼 동작이 지정되어 있으면 그 동작이 대신 실행됩니다. RegiStar의 길게 누르기를 디지털 어시스턴트로 설정하거나 해당 동작을 끄세요.</string>
     <string name="no_results_for_1">“%1$s” 검색 결과 없음</string>
     <string name="used_by_1">사용 기능: %1$s</string>
@@ -3139,4 +3139,21 @@
     <string name="side_bar_edge_buffer">사이드 바 가장자리 여백</string>
     <string name="bottom_dock_vertical_offset">하단 독 세로 위치</string>
     <string name="bottom_dock_vertical_offset_note">화면 아래쪽에서 하단 독의 높낮이를 조절합니다.</string>
+
+    <string name="subgrid_positioning">서브그리드 배치</string>
+    <string name="subgrid_positioning_note">아이콘과 위젯이 겹치지 않고 격자선 절반 위치에 맞춰집니다. 끄면 모든 항목이 정수 격자칸으로 돌아갑니다.</string>
+    <string name="settings_keywords_subgrid">서브그리드 절반 격자 배치</string>
+    <string name="folder_open_style">폴더 열기 스타일</string>
+    <string name="folder_style_3x3">3 x 3 격자</string>
+    <string name="folder_style_2x2">2 x 2 격자</string>
+    <string name="folder_style_dock_replace">독 교체</string>
+    <string name="folder_open_style_note">폴더를 탭할 때 열리는 방식을 선택합니다. 독 교체는 팝업 없이 독에 폴더 앱을 표시합니다.</string>
+    <string name="folder_popup_anchor">폴더 팝업 위치</string>
+    <string name="folder_anchor_center">가운데</string>
+    <string name="folder_anchor_near_folder">폴더 근처</string>
+    <string name="keep_side_bar_in_folder">폴더에서 사이드 바 유지</string>
+    <string name="folder_ux_keywords">폴더 열기 스타일 3x3 2x2 독 교체 팝업 위치 사이드 바</string>
+    <string name="dock_manager">독 관리자</string>
+    <string name="dock_manager_note">독 앱을 실시간으로 추가, 정렬, 삭제합니다. 변경 사항이 사이드 바 또는 하단 독에 바로 표시됩니다.</string>
+    <string name="dock_manager_keywords">독 관리자 편집 앱 사이드 바 추가 삭제 정렬 실시간</string>
 </resources>

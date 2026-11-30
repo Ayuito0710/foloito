@@ -90,7 +90,7 @@ data class ResolvedPrismalParams(
     val tintColor: Color,              // Pure neutral White (Light) or Obsidian (Dark) — ZERO blue bias!
     val brightWallpaperScrim: Color,   // Fix #9: Auto 8%-15% charcoal scrim when wallpaperLuminance > 0.75f
     val ambientTextShadow: Shadow?,    // Fix #9: Soft 2-4dp ambient drop shadow over bright wallpapers
-    val refractionStrength: Float,     // 0f..0.92f
+    val refractionStrength: Float,     // 0f..1.84f (Liquid slider at 1 = full 2x refraction)
     val chromaticAberration: Float,    // 0f..0.08f (strict cap prevents rainbow mud!)
     val rimLightStrength: Float,
     val useLiquidPipeline: Boolean,
@@ -118,13 +118,17 @@ object DuolioPrismalResolver {
         surfaceEmphasis: Float = 1f, // 1.0f Dock/SideBar/Widgets, 1.12f Spotlight/QuickLook
         apiLevel: Int = Build.VERSION.SDK_INT,
         supportsAgslEffects: Boolean = true,
+        surface: DuolioGlassSurface? = null,
     ): ResolvedPrismalParams {
         val tier = resolveGlassTier(apiLevel = apiLevel, supportsAgslEffects = supportsAgslEffects)
         val b = settings.blurAmount.coerceIn(0f, 1f)
         val t = settings.tintAmount.coerceIn(0f, 1f)
         val l = if (reduceMotion || tier != DuolioGlassTier.LIQUID_AGSL) 0f else settings.liquidAmount.coerceIn(0f, 1f)
 
-        val blurDp = b * 24f
+        // Spotlight & Open Folder sample the full scene: they keep a 2.4dp blur at the 25% slider default
+        // so the sharp Home and wallpaper underneath still feed vivid Prismal liquid edge refraction.
+        val blurDp = b * 24f * if (surface == DuolioGlassSurface.SPOTLIGHT_MODAL ||
+            surface == DuolioGlassSurface.OPEN_FOLDER_CARD) 0.4f else 1f
 
         val baseTintAlpha = if (darkTheme) {
             ((0.12f + t * 0.50f) * surfaceEmphasis).coerceIn(0.12f, 0.72f)
@@ -165,7 +169,8 @@ object DuolioPrismalResolver {
             null
         }
 
-        val refraction = if (l <= 0.02f) 0f else l.pow(0.85f) * 0.92f
+        // Refraction is linear in the Liquid slider so 0 means flat and 1 means the full 2x rim.
+        val refraction = (l * 1.84f).coerceAtMost(1.84f)
         val chromatic = if (l <= 0.05f) 0f else (l * 0.08f).coerceAtMost(0.08f)
 
         return ResolvedPrismalParams(
@@ -309,8 +314,8 @@ enum class DuolioGlassSurface(
     /** Floating Edit Mode circular buttons (+, Edit, Undo, Redo, Done) & Stack Edit +/- controls. */
     FLOATING_BUTTON(defaultCornerDp = 999f, refractiveWhenEnabled = true, allowsPointerSpecular = true, baseBlurDp = 6f),
 
-    /** Open Home Folder & Open Category Folder card (sits over CLEAR unblurred Home background!). */
-    OPEN_FOLDER_CARD(defaultCornerDp = 36f, refractiveWhenEnabled = true, allowsPointerSpecular = true, baseBlurDp = 6f, samplesFullScene = true),
+    /** Open Home Folder & Open Category Folder card (sits over CLEAR unblurred Home background!). 2.4dp default blur for thick liquid lensing. */
+    OPEN_FOLDER_CARD(defaultCornerDp = 36f, refractiveWhenEnabled = true, allowsPointerSpecular = true, baseBlurDp = 2.4f, samplesFullScene = true),
 
     /** 2x2 Expandable Large Folder container on Home Screen. */
     LARGE_FOLDER_TILE(defaultCornerDp = 28f, refractiveWhenEnabled = true, allowsPointerSpecular = true, baseBlurDp = 6f),
@@ -318,8 +323,8 @@ enum class DuolioGlassSurface(
     /** Built-in Duolio Home Widgets (Clock, Date, Up Next, Search, Info). */
     WIDGET_FRAME(defaultCornerDp = 24f, refractiveWhenEnabled = true, allowsPointerSpecular = false, baseBlurDp = 6f),
 
-    /** macOS-style floating Spotlight Command Palette shell. */
-    SPOTLIGHT_MODAL(defaultCornerDp = 26f, refractiveWhenEnabled = true, allowsPointerSpecular = true, baseBlurDp = 8f, samplesFullScene = true, surfaceEmphasis = 1.12f),
+    /** macOS-style floating Spotlight Command Palette shell. 2.4dp default blur: sharp Home behind the dim for liquid refraction. */
+    SPOTLIGHT_MODAL(defaultCornerDp = 26f, refractiveWhenEnabled = true, allowsPointerSpecular = true, baseBlurDp = 2.4f, samplesFullScene = true, surfaceEmphasis = 1.12f),
 
     /** iOS Duo Quick App Switcher floating drawer from Side Bar edge. */
     QUICK_SWITCHER_DRAWER(defaultCornerDp = 28f, refractiveWhenEnabled = true, allowsPointerSpecular = true, baseBlurDp = 8f, samplesFullScene = true, surfaceEmphasis = 1.08f),
@@ -453,6 +458,7 @@ internal fun DuolioGlassContainer(
             surfaceEmphasis = surface.surfaceEmphasis,
             apiLevel = Build.VERSION.SDK_INT,
             supportsAgslEffects = PrismalGlass.supportsAgslEffects,
+            surface = surface,
         )
     }
 
@@ -609,8 +615,10 @@ internal fun DuolioGlassContainer(
     // pure neutral Tint, and Liquid refraction + capped Chromatic Aberration (<= 0.08f).
     val blurPx = with(density) { params.blurDp.dp.toPx() }
     val activeLiquid = params.useLiquidPipeline && surface.refractiveWhenEnabled
-    val refractHeightPx = if (activeLiquid) with(density) { (18f * params.refractionStrength).dp.toPx() } else 0f
-    val refractAmountPx = if (activeLiquid) with(density) { (32f * params.refractionStrength).dp.toPx() } else 0f
+    val fullScene = surface == DuolioGlassSurface.SPOTLIGHT_MODAL || surface == DuolioGlassSurface.OPEN_FOLDER_CARD
+    val refractionZoom = if (fullScene) 1.35f else 1f
+    val refractHeightPx = if (activeLiquid) with(density) { (18f * refractionZoom * params.refractionStrength).dp.toPx() } else 0f
+    val refractAmountPx = if (activeLiquid) with(density) { (32f * refractionZoom * params.refractionStrength).dp.toPx() } else 0f
     val chroma = if (activeLiquid) params.chromaticAberration else 0f
     val meniscusAlpha = if (activeLiquid) (0.28f + params.rimLightStrength * 0.35f).coerceIn(0.22f, 0.60f) else 0.22f
 

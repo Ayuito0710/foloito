@@ -100,6 +100,62 @@ internal fun List<AppEntry>.withAppNames(names: Map<String, String>): List<AppEn
         .sortedWith { a, b -> collator.compare(a.label, b.label) }
 }
 
+/** How tapping a Home folder opens it. Dock replacement never opens a pop-out or adds a blur. */
+enum class FolderOpenStyle {
+    GRID_3X3, GRID_2X2, DOCK_REPLACE;
+    companion object { fun parse(raw: String?) = entries.firstOrNull { it.name == raw } ?: GRID_3X3 }
+}
+
+/** Where a 3x3 / 2x2 folder pop-out anchors on the canvas. */
+enum class FolderPopupAnchor {
+    CENTER, NEAR_FOLDER;
+    companion object { fun parse(raw: String?) = entries.firstOrNull { it.name == raw } ?: CENTER }
+}
+
+/**
+ * How the chosen folder style reaches the panel and the rail: the grid's columns, whether the backdrop dims,
+ * where the card sits, and whether the Status Pill and Side Bar stay while a folder is open.
+ */
+object FolderStyleRules {
+    /** Columns in an open folder. Replace Dock keeps the look the folder already had. */
+    fun columns(style: FolderOpenStyle, fallback: Int): Int = when (style) {
+        FolderOpenStyle.GRID_3X3 -> 3
+        FolderOpenStyle.GRID_2X2 -> 2
+        FolderOpenStyle.DOCK_REPLACE -> fallback
+    }
+
+    /** Replace Dock opens with no scrim, so the Dock behind the folder stays readable. */
+    fun scrimAlpha(style: FolderOpenStyle): Float = if (style == FolderOpenStyle.DOCK_REPLACE) 0f else 1f
+
+    /**
+     * Sideways offset of the folder card: Center sits on the canvas; Near folder lines up with the tapped icon.
+     * Either way it is clamped inside [marginDp] and clear of a [railDp] wide Side Bar.
+     */
+    fun cardOffsetDp(
+        anchor: FolderPopupAnchor,
+        tileCenterXDp: Float?,
+        screenWidthDp: Float,
+        folderWidthDp: Float,
+        marginDp: Float = 16f,
+        railDp: Float = 0f,
+        railOnLeft: Boolean = true,
+        railOffsetDp: Float = 0f,
+    ): Float {
+        val wanted = if (anchor == FolderPopupAnchor.CENTER || tileCenterXDp == null) 0f
+        else tileCenterXDp - screenWidthDp / 2f
+        // Each side clamps against the rail it actually has, so a left-hand Side Bar never clips a left-aligned card.
+        val half = ((screenWidthDp - folderWidthDp) / 2f - marginDp).coerceAtLeast(0f)
+        val leftRail = if (railOnLeft) railDp else 0f
+        val rightRail = if (railOnLeft) 0f else railDp
+        val min = -(half - leftRail).coerceAtLeast(0f) - railOffsetDp
+        val max = (half - rightRail).coerceAtLeast(0f) - railOffsetDp
+        return wanted.coerceIn(min, max)
+    }
+
+    /** The Status Pill and Side Bar stay only when asked for, and only when the dock is the Side Bar. */
+    fun keepsRail(keep: Boolean, horizontalDock: Boolean): Boolean = keep && !horizontalDock
+}
+
 data class LauncherState(
     val apps: List<AppEntry> = emptyList(),
     val profiles: List<AppProfile> = emptyList(),
@@ -371,7 +427,6 @@ data class LauncherState(
     val glassFinish: DuolioGlassFinish = DuolioGlassFinish.CLEAR,
     val homePlacementMode: HomePlacementMode = HomePlacementMode.GRID,
     val subgridItemOffsets: Map<String, SubgridOffset> = emptyMap(),
-    val freeformPositions: Map<String, FreeformCoord> = emptyMap(),
     val widgetStackOptions: Map<Int, SmartStackOptions> = emptyMap(),
     val customCategories: AppCategoryConfig = AppCategoryConfig(),
     /** Duolio v0.25 decoupled PrismalAGSL Liquid Glass sliders & settings (Section 1.2). */
@@ -381,6 +436,9 @@ data class LauncherState(
     val gyroSpecularEnabled: Boolean = true,
     /** Duolio v0.25 Nova-style Subgrid, Adaptive Dock Buffer, Widget-First Page 1, Squircle & Launchpad fields. */
     val subgridEnabled: Boolean = false,
+    val folderOpenStyle: FolderOpenStyle = FolderOpenStyle.GRID_3X3,
+    val folderPopupAnchor: FolderPopupAnchor = FolderPopupAnchor.CENTER,
+    val keepSideBarVisibleInFolder: Boolean = true,
     val bottomDockVerticalOffsetDp: Float = 8f,
     val widgetFirstPage1: Boolean = false,
     val widgetFirstMigratedItemIds: Set<String> = emptySet(),
@@ -550,7 +608,6 @@ internal fun stateSchemaFor(s: LauncherState) = when {
         s.homeSlots.size > LEGACY_HOME_CELLS_36 ||
         s.homePlacementMode != HomePlacementMode.GRID ||
         s.subgridItemOffsets.isNotEmpty() ||
-        s.freeformPositions.isNotEmpty() ||
         s.widgetStackOptions.isNotEmpty() ||
         !s.customCategories.isEmpty ||
         !s.liquidRefractionEnabled ||
@@ -1554,15 +1611,19 @@ class LauncherModel(application: Application, private val readOnly: Boolean) : A
     fun setLiquidRefractionEnabled(enabled: Boolean) = updateSettings(soon = false) { it.copy(liquidRefractionEnabled = enabled) }
     fun setGlassFinish(finish: DuolioGlassFinish) = updateSettings(soon = false) { it.copy(glassFinish = finish) }
     fun setHomePlacementMode(mode: HomePlacementMode) = updateSettings(soon = false) { it.copy(homePlacementMode = mode) }
+    /** Half-cell offsets are dropped only from the view state; every app stays in its integer slot. */
+    fun setSubgridEnabled(enabled: Boolean) = updateSettings(soon = false) {
+        it.copy(subgridEnabled = enabled,
+            homePlacementMode = if (enabled) HomePlacementMode.SUBGRID else HomePlacementMode.GRID,
+            subgridItemOffsets = if (enabled) it.subgridItemOffsets else emptyMap())
+    }
+    fun setFolderOpenStyle(style: FolderOpenStyle) = updateSettings(soon = false) { it.copy(folderOpenStyle = style) }
+    fun setFolderPopupAnchor(anchor: FolderPopupAnchor) = updateSettings(soon = false) { it.copy(folderPopupAnchor = anchor) }
+    fun setKeepSideBarVisibleInFolder(visible: Boolean) = updateSettings(soon = false) { it.copy(keepSideBarVisibleInFolder = visible) }
     fun setSubgridOffset(key: String, offset: SubgridOffset) = updateSettings(soon = false) { st ->
         st.copy(subgridItemOffsets = if (offset.isZero) st.subgridItemOffsets - key else st.subgridItemOffsets + (key to offset))
     }
-    fun setFreeformCoord(key: String, coord: FreeformCoord) = updateSettings(soon = false) {
-        it.copy(freeformPositions = it.freeformPositions + (key to coord))
-    }
-    fun resetFreePositionsToGrid() = updateSettings(soon = false) {
-        it.copy(subgridItemOffsets = emptyMap(), freeformPositions = emptyMap())
-    }
+    fun resetSubgridOffsets() = updateSettings(soon = false) { it.copy(subgridItemOffsets = emptyMap()) }
     fun setCustomCategories(config: AppCategoryConfig) = updateSettings(soon = false) {
         it.copy(customCategories = config)
     }
@@ -1590,9 +1651,6 @@ class LauncherModel(application: Application, private val readOnly: Boolean) : A
     }
     fun setBottomDockVerticalOffsetDp(offsetDp: Float) = updateSettings(soon = true) {
         it.copy(bottomDockVerticalOffsetDp = offsetDp.coerceIn(0f, 48f))
-    }
-    fun setSubgridEnabled(enabled: Boolean) = updateSettings(soon = false) {
-        it.copy(subgridEnabled = enabled)
     }
     fun setAvoidTopDeadZone(enabled: Boolean) = updateSettings(soon = false) {
         it.copy(avoidTopDeadZone = enabled)
@@ -2228,7 +2286,6 @@ internal fun encodeLauncherState(s: LauncherState): JSONObject {
         .put("glassFinish", s.glassFinish.name) // [FOLIO+]
         .put("homePlacementMode", s.homePlacementMode.name) // [FOLIO+]
         .also { o -> if (s.subgridItemOffsets.isNotEmpty()) o.put("subgridItemOffsets", HomePlacementMath.subgridToJson(s.subgridItemOffsets)) }
-        .also { o -> if (s.freeformPositions.isNotEmpty()) o.put("freeformPositions", HomePlacementMath.freeformToJson(s.freeformPositions)) }
         .also { o ->
             if (s.widgetStackOptions.isNotEmpty()) {
                 o.put("widgetStackOptions", JSONObject().apply {
@@ -2248,6 +2305,9 @@ internal fun encodeLauncherState(s: LauncherState): JSONObject {
         .put("liquidAmount", s.liquidAmount.toDouble())
         .put("gyroSpecularEnabled", s.gyroSpecularEnabled)
         .put("subgridEnabled", s.subgridEnabled)
+        .put("folderOpenStyle", s.folderOpenStyle.name)
+        .put("folderPopupAnchor", s.folderPopupAnchor.name)
+        .put("keepSideBarVisibleInFolder", s.keepSideBarVisibleInFolder)
         .put("bottomDockVerticalOffsetDp", s.bottomDockVerticalOffsetDp.toDouble())
         .put("widgetFirstPage1", s.widgetFirstPage1)
         .also { o ->
@@ -2625,7 +2685,6 @@ internal fun decodeLauncherState(raw: String, legacyRaw: String?, dockMirror: St
                 glassFinish = DuolioGlassFinish.parse(j.optString("glassFinish")),
                 homePlacementMode = HomePlacementMode.parse(j.optString("homePlacementMode")),
                 subgridItemOffsets = HomePlacementMath.subgridFromJson(j.optJSONObject("subgridItemOffsets")),
-                freeformPositions = HomePlacementMath.freeformFromJson(j.optJSONObject("freeformPositions")),
                 widgetStackOptions = stackOpts,
                 customCategories = CustomCategoryLogic.fromJson(j.optJSONObject("customCategories")),
                 blurAmount = optGlass("blurAmount", 0.25f),
@@ -2633,6 +2692,9 @@ internal fun decodeLauncherState(raw: String, legacyRaw: String?, dockMirror: St
                 liquidAmount = optGlass("liquidAmount", 0.65f),
                 gyroSpecularEnabled = j.optBoolean("gyroSpecularEnabled", true),
                 subgridEnabled = j.optBoolean("subgridEnabled", false),
+                folderOpenStyle = FolderOpenStyle.parse(j.optString("folderOpenStyle")),
+                folderPopupAnchor = FolderPopupAnchor.parse(j.optString("folderPopupAnchor")),
+                keepSideBarVisibleInFolder = j.optBoolean("keepSideBarVisibleInFolder", true),
                 bottomDockVerticalOffsetDp = if (j.has("bottomDockVerticalOffsetDp")) {
                     j.optDouble("bottomDockVerticalOffsetDp", 8.0).toFloat().takeIf { it.isFinite() }?.coerceIn(0f, 48f) ?: 8f
                 } else 8f,

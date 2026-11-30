@@ -46,10 +46,20 @@ class DuolioLiquidSlidersTest {
             supportsAgslEffects = true,
         )
         assertEquals(0f, resolved.blurDp, 0.0001f)
-        assertEquals(0.92f, resolved.refractionStrength, 0.001f)
+        assertEquals(1.84f, resolved.refractionStrength, 0.001f)
         assertEquals(0.08f, resolved.chromaticAberration, 0.001f)
         assertTrue(resolved.chromaticAberration <= 0.08f)
         assertTrue(resolved.useLiquidPipeline)
+
+        // The slider is linear: half is half of the full 2x rim.
+        val half = DuolioPrismalResolver.resolve(
+            settings = DuolioLiquidGlassSettings(liquidAmount = 0.5f),
+            darkTheme = false,
+            reduceMotion = false,
+            apiLevel = 34,
+            supportsAgslEffects = true,
+        )
+        assertEquals(0.92f, half.refractionStrength, 0.001f)
 
         val maxBlur = DuolioPrismalResolver.resolve(
             settings = DuolioLiquidGlassSettings(blurAmount = 1f, liquidAmount = 0f),

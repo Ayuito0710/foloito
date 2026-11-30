@@ -1005,7 +1005,7 @@
     <string name="unfold_about_1_ms_fold_about_2_ms">Unfold: about %1$d ms · Fold: about %2$d ms</string>
     <string name="copy_diagnostics_puts_your_phone_and_scr">Copy Diagnostics puts your phone and screen settings, recent Duolio events and Duolio\'s own log on the clipboard, so you can paste it into the form. Check it before posting; nothing is sent until you submit.</string>
     <string name="copy_diagnostics">Copy Diagnostics</string>
-    <string name="iphone_duo_for_your_fold_v">iPhone Duo for your Fold · v%1$s</string>
+    <string name="iphone_duo_for_your_fold_v">Liquid Glass Launcher · v%1$s</string>
     <string name="registar_good_lock_is_installed_if_it_h">RegiStar (Good Lock) is installed. If it has its own side key action, it runs instead: set RegiStar\'s Press and hold to Digital assistant, or turn that action off.</string>
     <string name="no_results_for_1">No Results for “%1$s”</string>
     <string name="used_by_1">Used by: %1$s</string>
@@ -3193,4 +3193,21 @@
     <string name="side_bar_edge_buffer">Side Bar edge buffer</string>
     <string name="bottom_dock_vertical_offset">Bottom dock vertical offset</string>
     <string name="bottom_dock_vertical_offset_note">Raises or lowers the horizontal dock relative to the bottom edge.</string>
+
+    <string name="subgrid_positioning">Subgrid positioning</string>
+    <string name="subgrid_positioning_note">Snap icons and widgets halfway between grid lines without overlap. Turning this off returns every item to a whole cell.</string>
+    <string name="settings_keywords_subgrid">subgrid half grid nova positioning snap</string>
+    <string name="folder_open_style">Folder open style</string>
+    <string name="folder_style_3x3">3 x 3 grid</string>
+    <string name="folder_style_2x2">2 x 2 grid</string>
+    <string name="folder_style_dock_replace">Replace dock</string>
+    <string name="folder_open_style_note">Choose how tapping a folder opens it. Replace dock shows the folder apps in the dock without a pop-up.</string>
+    <string name="folder_popup_anchor">Folder pop-up position</string>
+    <string name="folder_anchor_center">Center</string>
+    <string name="folder_anchor_near_folder">Near folder</string>
+    <string name="keep_side_bar_in_folder">Keep Side Bar visible in folders</string>
+    <string name="folder_ux_keywords">folder open style 3x3 2x2 replace dock popup anchor center near side bar</string>
+    <string name="dock_manager">Dock manager</string>
+    <string name="dock_manager_note">Add, reorder, and remove Dock apps live. Changes show on the Side Bar or bottom Dock right away.</string>
+    <string name="dock_manager_keywords">dock manager edit apps sidebar add remove reorder live</string>
 </resources>

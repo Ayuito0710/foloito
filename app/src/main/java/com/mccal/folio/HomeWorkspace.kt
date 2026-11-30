@@ -406,9 +406,8 @@ internal fun HomePagePane(
                 onEmptyWidget = onEmptyWidget, onMove = onMove,
                 onEmptyDoubleTap = if (doubleTapAction == FolioAction.NONE) null else ({ FolioActions.run(context, doubleTapAction) }),
                 tabletop = TweakOptions.on(state.tweakOptions, DUET_ID, "tabletop"),
-                placementMode = state.homePlacementMode,
-                subgridOffsets = state.subgridItemOffsets,
-                freeformPositions = state.freeformPositions,
+                placementMode = if (state.subgridEnabled) state.homePlacementMode else HomePlacementMode.GRID,
+                subgridOffsets = if (state.subgridEnabled) state.subgridItemOffsets else emptyMap(),
                 onCanvasBounds = { onCanvasBounds(page, it) })
             if (!state.homeReady) LinearProgressIndicator(Modifier.fillMaxWidth().padding(FolioSpace.LARGE.dp))
             if (state.error != null) Text(state.error, color = Color.White,
@@ -493,7 +492,6 @@ internal fun SharedHomeGrid(
     tabletop: Boolean = false,
     placementMode: HomePlacementMode = HomePlacementMode.GRID,
     subgridOffsets: Map<String, SubgridOffset> = emptyMap(),
-    freeformPositions: Map<String, FreeformCoord> = emptyMap(),
     onCanvasBounds: (androidx.compose.ui.geometry.Rect) -> Unit = {},
 ) {
     val rowHeight = geometry.rowHeight
@@ -603,21 +601,6 @@ internal fun SharedHomeGrid(
                 }
             }
         }
-        if (drag.active && drag.moved && placementMode == HomePlacementMode.FREEFORM && canvasWidthPx > 0f && canvasHeightPx > 0f) {
-            val relPtr = drag.pointer - canvasOriginRoot
-            val magnetPx = with(density) { 14.dp.toPx() }
-            val centerX = canvasWidthPx / 2f
-            val centerY = canvasHeightPx / 2f
-            val snapV = kotlin.math.abs(relPtr.x - centerX) <= magnetPx
-            val snapH = kotlin.math.abs(relPtr.y - centerY) <= magnetPx
-            if (snapV || snapH) {
-                androidx.compose.foundation.Canvas(Modifier.matchParentSize()) {
-                    val lineColor = Color.White.copy(alpha = 0.45f)
-                    if (snapV) drawLine(lineColor, Offset(centerX, 0f), Offset(centerX, size.height), strokeWidth = 1.dp.toPx())
-                    if (snapH) drawLine(lineColor, Offset(0f, centerY), Offset(size.width, centerY), strokeWidth = 1.dp.toPx())
-                }
-            }
-        }
         val cellWidth = cells.cellWidth.dp
         fun cellX(column: Int, row: Int) = cells.x(column, row).dp
 
@@ -668,30 +651,16 @@ internal fun SharedHomeGrid(
                 val gridOffsetPx = with(density) {
                     val baseX = cellX(localIndex % GRID_COLUMNS, row).toPx()
                     val baseY = rowTop(row).toDp().toPx()
-                    val sub = if (placementMode == HomePlacementMode.SUBGRID) subgridOffsets[id] else null
-                    val free = if (placementMode == HomePlacementMode.FREEFORM) freeformPositions[id]?.takeIf { it.page == page } else null
-                    when {
-                        free != null && canvasWidthPx > 0f && canvasHeightPx > 0f -> {
-                            val (fx, fy) = HomePlacementMath.fromFreeformCoord(
-                                free,
-                                cellWidth.toPx(),
-                                rowHeight.dp.toPx(),
-                                canvasWidthPx,
-                                canvasHeightPx,
-                            )
-                            IntOffset(fx.roundToInt(), fy.roundToInt())
-                        }
-                        sub != null -> {
-                            val dxPx = sub.dxCells * cellWidth.toPx()
-                            val dyPx = sub.dyCells * cells.spanHeight(row, 1).dp.toPx()
-                            val maxW = (canvasWidthPx - cellWidth.toPx()).coerceAtLeast(0f)
-                            val maxH = (canvasHeightPx - rowHeight.dp.toPx()).coerceAtLeast(0f)
-                            IntOffset((baseX + dxPx).coerceIn(0f, maxW).roundToInt(), (baseY + dyPx).coerceIn(0f, maxH).roundToInt())
-                        }
-                        else -> IntOffset(baseX.roundToInt(), baseY.roundToInt())
-                    }
+                    val sub = subgridOffsets[id]?.takeIf { placementMode == HomePlacementMode.SUBGRID }
+                    if (sub != null) {
+                        val dxPx = sub.dxCells * cellWidth.toPx()
+                        val dyPx = sub.dyCells * cells.spanHeight(row, 1).dp.toPx()
+                        val maxW = (canvasWidthPx - cellWidth.toPx()).coerceAtLeast(0f)
+                        val maxH = (canvasHeightPx - rowHeight.dp.toPx()).coerceAtLeast(0f)
+                        IntOffset((baseX + dxPx).coerceIn(0f, maxW).roundToInt(), (baseY + dyPx).coerceIn(0f, maxH).roundToInt())
+                    } else IntOffset(baseX.roundToInt(), baseY.roundToInt())
                 }
-                val itemZ = if (placementMode == HomePlacementMode.FREEFORM) (freeformPositions[id]?.takeIf { it.page == page }?.zOrder?.rem(10000L)?.toFloat() ?: 0f) else 0f
+                val itemZ = 0f
                 // Slide only while rearranging; a new screen size (folding) must place icons immediately.
                 val animatedOffset by animateIntOffsetAsState(
                     gridOffsetPx,
@@ -730,23 +699,15 @@ internal fun SharedHomeGrid(
                     val baseX = cellX(localIndex % GRID_COLUMNS, row).toPx()
                     val baseY = rowTop(row).toDp().toPx()
                     val sub = if (placementMode == HomePlacementMode.SUBGRID) subgridOffsets[folder.id] else null
-                    val free = if (placementMode == HomePlacementMode.FREEFORM) freeformPositions[folder.id]?.takeIf { it.page == page } else null
-                    when {
-                        free != null && canvasWidthPx > 0f && canvasHeightPx > 0f -> {
-                            val (fx, fy) = HomePlacementMath.fromFreeformCoord(free, folderW.toPx(), folderH.toPx(), canvasWidthPx, canvasHeightPx)
-                            IntOffset(fx.roundToInt(), fy.roundToInt())
-                        }
-                        sub != null -> {
-                            val dxPx = sub.dxCells * cellWidth.toPx()
-                            val dyPx = sub.dyCells * cells.spanHeight(row, 1).dp.toPx()
-                            val maxW = (canvasWidthPx - folderW.toPx()).coerceAtLeast(0f)
-                            val maxH = (canvasHeightPx - folderH.toPx()).coerceAtLeast(0f)
-                            IntOffset((baseX + dxPx).coerceIn(0f, maxW).roundToInt(), (baseY + dyPx).coerceIn(0f, maxH).roundToInt())
-                        }
-                        else -> IntOffset(baseX.roundToInt(), baseY.roundToInt())
-                    }
+                    if (sub != null) {
+                        val dxPx = sub.dxCells * cellWidth.toPx()
+                        val dyPx = sub.dyCells * cells.spanHeight(row, 1).dp.toPx()
+                        val maxW = (canvasWidthPx - folderW.toPx()).coerceAtLeast(0f)
+                        val maxH = (canvasHeightPx - folderH.toPx()).coerceAtLeast(0f)
+                        IntOffset((baseX + dxPx).coerceIn(0f, maxW).roundToInt(), (baseY + dyPx).coerceIn(0f, maxH).roundToInt())
+                    } else IntOffset(baseX.roundToInt(), baseY.roundToInt())
                 }
-                val folderZ = if (placementMode == HomePlacementMode.FREEFORM) (freeformPositions[folder.id]?.takeIf { it.page == page }?.zOrder?.rem(10000L)?.toFloat() ?: 0f) else 0f
+                val folderZ = 0f
                 // With the motion pass, a folder pushed along by a drag slides with the apps around it, on the same stiff spring;
                 // without it, it jumps as it always did. Only while rearranging: a new screen size (folding) places it at once.
                 val slides = FolioMotion.v2 && (drag.active || edit.active || layoutSettling)
@@ -800,24 +761,18 @@ internal fun SharedHomeGrid(
                 val height = (cells.spanHeight(row, placement.spanY) - 18f).coerceAtLeast(48f)
                 val wKey = "w_${placement.slot}"
                 val subW = if (placementMode == HomePlacementMode.SUBGRID) subgridOffsets[wKey] else null
-                val freeW = if (placementMode == HomePlacementMode.FREEFORM) freeformPositions[wKey]?.takeIf { it.page == page } else null
                 val (xDp, yDp, wZ) = with(density) {
-                    when {
-                        freeW != null && canvasWidthPx > 0f && canvasHeightPx > 0f -> {
-                            val (fx, fy) = HomePlacementMath.fromFreeformCoord(freeW, width.toPx(), height.dp.toPx(), canvasWidthPx, canvasHeightPx)
-                            Triple(fx.toDp(), fy.toDp(), (freeW.zOrder % 10000L).toFloat())
-                        }
-                        subW != null -> {
-                            val baseX = cellX(placement.column, row) + 5.dp + (cellWidth * subW.dxCells)
-                            val baseY = rowTop(row) + rowPitch * subW.dyCells
-                            Triple(baseX, baseY.dp, 0f)
-                        }
-                        else -> Triple(
+                    if (subW != null) {
+                        Triple(
+                            cellX(placement.column, row) + 5.dp + (cellWidth * subW.dxCells),
+                            (rowTop(row) + rowPitch * subW.dyCells).dp,
+                            0f,
+                        )
+                    } else Triple(
                             cellX(placement.column, row) + 5.dp + if (free) cellWidth * placement.offsetX else 0.dp,
                             (rowTop(row) + if (free) rowPitch * placement.offsetY else 0f).dp,
                             0f,
                         )
-                    }
                 }
                 if (placement == pending) {
                     // TalkBack names the widget by what its app calls it, not by the class behind it.

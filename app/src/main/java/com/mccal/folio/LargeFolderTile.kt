@@ -292,6 +292,7 @@ internal fun LargeFolderTile(
 
         if (labels) {
             val labelFactor = glanceFontFactor(LocalDensity.current.fontScale)
+            val labelAlpha = if (FolderOpening.id == folder.id) 1f - (FolderOpening.progress / FolderOpening.HANDOVER).coerceIn(0f, 1f) else 1f
             Text(
                 text = folder.title,
                 color = LocalHomeInk.current.primary,
@@ -299,7 +300,7 @@ internal fun LargeFolderTile(
                 lineHeight = (LocalLabelSize.current.lineSp * labelFactor).sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = FolioSpace.TINY.dp),
+                modifier = Modifier.padding(top = FolioSpace.TINY.dp).graphicsLayer { alpha = labelAlpha },
                 style = TextStyle(shadow = LocalHomeInk.current.labelShadow),
             )
         }

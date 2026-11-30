@@ -168,7 +168,9 @@ internal fun SpotlightOverlay(visible: Boolean, progress: () -> Float, state: La
     val lift = with(androidx.compose.ui.platform.LocalDensity.current) { 24.dp.toPx() }
     // Reduce Motion: the card only fades (the Lab's "Spotlight summon"), no lift and no scale; the back swipe does not preview either.
     val still = LocalReduceMotion.current
-    val scrimAlpha = (progress() * 0.26f).coerceIn(0f, 1f)
+    // Light dim only: no full-screen background blur. The sharp Home & wallpaper are sampled by
+    // PrismalAGSL's Liquid refraction, which needs a clear scene behind the spotlight card.
+    val scrimAlpha = (progress() * 0.16f).coerceIn(0f, 1f)
     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = scrimAlpha))
         .then(if (visible) Modifier.clickable(remember { MutableInteractionSource() }, null, onClick = onClose) else Modifier))
     Box(Modifier.fillMaxSize().graphicsLayer {

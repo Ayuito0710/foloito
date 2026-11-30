@@ -259,13 +259,32 @@ fun pageControlGlyph(legible: Boolean): Float = if (legible) PAGE_CONTROL_GLYPH_
  */
 data class HomeCellLayout(val cellWidth: Float, val topPitch: Float, val rowHeight: Float, val splitRow: Int?, val zoneGap: Float,
     val widgetsOnTop: Boolean = true, val inset: Float = 0f) {
-    /** Rows 0–1 are widget-height halves, except on a two-column page with no widgets up there (then they're app rows). */
-    fun pitch(row: Int) = if (row < 2 && (splitRow == null || widgetsOnTop)) topPitch else rowHeight
+    /** Rows 0–1 are widget-height halves only when a widget sits up there; otherwise they are ordinary app rows. */
+    fun pitch(row: Int) = if (row < 2 && widgetsOnTop) topPitch else rowHeight
     private fun onRight(row: Int) = splitRow != null && row >= splitRow
     fun x(column: Int, row: Int) = inset + (if (onRight(row)) 4f * cellWidth + zoneGap else 0f) + column * cellWidth
     fun y(row: Int) = ((if (onRight(row)) splitRow!! else 0) until row).fold(0f) { sum, r -> sum + pitch(r) }
     fun spanHeight(row: Int, rows: Int) = (row until row + rows).fold(0f) { sum, r -> sum + pitch(r) }
     fun height(rows: Int) = if (splitRow == null) spanHeight(0, rows) else maxOf(spanHeight(0, splitRow), spanHeight(splitRow, rows - splitRow))
+
+    /** The continuous (column, row) at [x], [top] dp from the grid's top-left, in the half [x] falls in. Inverse of [x]/[y]. */
+    fun cellAt(x: Float, top: Float): Pair<Float, Float> {
+        val right = splitRow != null && x >= inset + 4f * cellWidth + zoneGap / 2f
+        val startRow = if (right) splitRow!! else 0
+        val originX = inset + if (right) 4f * cellWidth + zoneGap else 0f
+        val column = ((x - originX) / cellWidth).coerceAtLeast(0f)
+        var rowTop = y(startRow)
+        var row = startRow
+        repeat(64) {
+            val p = pitch(row)
+            if (p > 0f && top < rowTop + p) return column to row + ((top - rowTop) / p).coerceAtLeast(0f)
+            rowTop += p
+            row++
+        }
+        return column to row.toFloat()
+    }
+    fun rowAt(y: Float, x: Float = 0f) = cellAt(x, y).second
+    fun columnAt(x: Float, y: Float = 0f) = cellAt(x, y).first
 
     companion object {
         /**
@@ -273,13 +292,22 @@ data class HomeCellLayout(val cellWidth: Float, val topPitch: Float, val rowHeig
          * four app rows split between the halves; extra rows (More rows) continue in the right half after its rows.
          */
         fun forPage(geometry: HomeGeometry, widgets: List<Pair<Int, Int>>): HomeCellLayout {
-            val topPitch = (geometry.widgetHeight + 18f) / 2f
+            // Rows 0-1 must never squeeze app icons into each other when no widget lives up there.
+            val hasWidgetOnTop = widgets.any { it.first < 2 }
+            val topPitch = NovaSubgridOccupancy.computeSafeTopRowPitchPx(
+                hasWidgetInTopTwoRows = hasWidgetOnTop,
+                normalRowHeightPx = geometry.rowHeight,
+                widgetHalfRowPitchPx = (geometry.widgetHeight + 18f) / 2f,
+                iconSizePx = geometry.iconSize,
+                labelHeightPx = 34f,
+                extraGapPx = 6f,
+            )
             val split = if (!geometry.splitColumns) null else
                 // Like iPhone Duo's Home: widgets top-left with two app rows under them, the other app rows on the right.
                 (if (widgets.any { it.first < 2 }) listOf(4, 2, 3) else listOf(3, 4, 2))
                     .firstOrNull { s -> widgets.none { (row, span) -> row < s && row + span > s } }
             return HomeCellLayout(geometry.cellWidth, topPitch, geometry.rowHeight, split, geometry.zoneGap,
-                widgetsOnTop = widgets.any { it.first < 2 }, inset = geometry.columnsInset)
+                widgetsOnTop = hasWidgetOnTop, inset = geometry.columnsInset)
         }
     }
 }

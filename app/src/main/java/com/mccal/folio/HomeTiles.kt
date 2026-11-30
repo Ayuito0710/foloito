@@ -422,9 +422,12 @@ internal fun FolderTile(folder: FolderEntry, apps: Map<String, AppEntry>, size: 
         // The same line height as an app's label (AppTile), cap and all (A11Y-13): left to the theme's, the folder's name sat lower in its
         // cell the larger the font, under the Search pill at 200%.
         val labelFactor = glanceFontFactor(LocalDensity.current.fontScale)
+        // The source folder's grid label steps out while its Open Folder card is up (same fade as the tile handover).
+        val labelAlpha = if (FolderOpening.id == folder.id) 1f - (FolderOpening.progress / FolderOpening.HANDOVER).coerceIn(0f, 1f) else 1f
         if (labels) Text(folder.title, color = LocalHomeInk.current.primary, fontSize = (LocalLabelSize.current.sp * labelFactor).sp,
             lineHeight = (LocalLabelSize.current.lineSp * labelFactor).sp, maxLines = 1,
-            overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = FolioSpace.TINY.dp),
+            overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = FolioSpace.TINY.dp)
+                .graphicsLayer { alpha = labelAlpha },
             style = TextStyle(shadow = LocalHomeInk.current.labelShadow))
     }
 }
